@@ -1,0 +1,89 @@
+# WSL Hub · TUI 设计提案 v0.1
+
+> 一句话：一个给 WSL 用的终端工作台 —— 启动 Linux / Windows 程序，跳到常用目录，浏览文件，并把目录或文件交给 Windows 资源管理器打开。
+
+项目目录：`~/develop/wsl-hub`（工作名，可改）。可视化设计板：`docs/design-board.html`。
+
+## 1. 从 rs / ds 继承什么
+
+| 现有 | 保留 | 升级 |
+| --- | --- | --- |
+| `rs` 应用启动器 | `.desktop` + 用户 bin 扫描、`config.conf` 额外参数、GUI/CLI 区分、启动失败提示 | 增加 Windows 开始菜单 `.lnk` / `.exe` 来源；频繁启动排序（frecency）；同一界面内筛选 Linux/Windows/CLI/GUI |
+| `ds` 常用目录 | `dirs.conf` 书签格式、shell 函数真 `cd` | 最近访问（zoxide/内置记录）、Windows 盘符、目录预览、界面内收藏/删除 |
+| fzf 交互 | 直接输入即过滤 | 三视图统一顶部输入行，Tab 切换视图 |
+
+## 2. 三个视图
+
+### 1 · 启动台（Apps）
+- 列表：名称 + 来源徽标（`WIN` 琥珀 / `LNX` 蓝 / `GUI` 青 / `CLI` 灰）+ 简短来源；右侧详情：类型、实际命令、来源文件、额外参数、启动次数与上次启动。
+- 筛选：`全部 / Linux / Windows / CLI / GUI`；预过滤语义同 `rs -s`。
+- 动作：`Enter` 启动（GUI 后台 + 1.5s 存活检测；CLI 前台接管），`Ctrl+Enter` 打开所在位置，`e` 编辑 `config.conf` 中该程序的额外参数，`r` 刷新缓存。
+- 缓存：`~/.cache/wsl-hub/apps.*`，24 小时；首次扫描 Windows 开始菜单时后台补齐、不阻塞。
+
+### 2 · 目录（Places）
+- 分组：书签（`dirs.conf`）、最近（zoxide 历史或内置访问记录）、Windows 盘符（从 `/mnt` 自动发现）。
+- 右侧：WSL 路径、Windows 路径、内容数量、最近访问、目录预览前 N 项。
+- 动作：`Enter` 进入并切到文件视图；`Ctrl+Enter` 用资源管理器打开；`b` 收藏当前目录、`d` 删除书签。
+- 退出 TUI 后 shell 自动 `cd` 到当前目录（`--cwd-file` + shell wrapper），原地替代 `ds`。
+
+### 3 · 文件（Files）
+- 路径面包屑 + Windows 路径提示（`/mnt/c`、`/mnt/d` 显示 `WIN` 徽标）。
+- 列表：目录优先、大小/修改时间；`.` 切换隐藏文件；右侧预览文本前 N 行（后续可接 chafa 图片、PDF 文本）。
+- 动作：`Enter` 进入/打开；`Ctrl+Enter` 在 Windows 资源管理器中打开当前目录（文件用 `explorer.exe /select,"<win path>"` 定位）；`w` 用 Windows 默认程序打开；`y`/`Y` 复制 WSL / Windows 路径（`clip.exe`）；`b` 收藏当前目录；`r` 刷新。
+- MVP 只读浏览；新建 / 重命名 / 删除 / 多选放在 v0.2（带确认）。
+
+### 帮助层（?）
+- 三栏键位表：全局 / 启动台 / 目录与文件；`Esc` 关闭。vim 键位与方向键都可用。
+
+## 3. 全局键位
+
+- `Tab` / `Shift+Tab` 或 `1` `2` `3`：切换视图
+- `/` 或直接输入：筛选；`Esc` 清空/返回
+- `j`/`k` 或 `↑`/`↓` 移动；`g`/`G` 首尾；`h`/`l` 或 `←`/`→` 上级/进入
+- `Ctrl+Enter`：在 Windows 资源管理器打开（全局）
+- `?` 帮助；`q` / `Ctrl+C` 退出（并回到 shell cd 到当前目录）
+
+## 4. WSL 特化
+
+- **Windows 程序发现**：解析开始菜单 `.lnk`（PowerShell/WScript 一次并缓存）+ Windows `%PATH%` 中的 `.exe`，经 `wslpath` 映射到 `/mnt/c`；UWP/Store 应用留到后续。
+- **/mnt/c 性能**：目录懒加载、短 TTL 缓存、不做递归目录大小、不在 `/mnt/c` 跑 git；预览只读前 N 行。
+- **Windows 集成命令**：`explorer.exe`、`wslpath -w`、`clip.exe`、`cmd.exe /c start`（或 `wslview`，可配置）。
+- **兼容**：直接读 `~/.config/run-selector/config.conf` 与 `~/.config/dir-selector/dirs.conf`；旧的 `rs`/`ds` 保持可用。
+
+## 5. 视觉规范
+
+- 终端深色固定调色板（14 色）：底色 `#0b1016`、面板 `#111a24`、浮起 `#16222f`、边框 `#223244`；正文 `#e6edf5`、次文本 `#9fb0c3`、弱文本 `#64768a`；焦点青 `#4cc9f0`；成功/GUI 青绿 `#2dd4bf`；Linux/目录蓝 `#5b9dff`；Windows/强调琥珀 `#f2b24c`；错误红 `#f07178`。
+- 字体：界面 Space Grotesk / Inter / Noto Sans SC；终端 JetBrains Mono（13px，行高 1.65）。无 Nerd Font 也能用（徽标用文字）。
+- 选中行：`#16222f` 底 + 内阴影 3px 焦点色；右侧/底部按键提示用 `kbd` 胶囊；1 cell 内边距。
+- 状态：默认 / 选中 / 键盘焦点（`focus-visible`）/ 不可用；加载用骨架行（扫描开始菜单时）。
+
+## 6. 技术形态与范围
+
+- 推荐：**Go + Bubble Tea + Lipgloss**，单二进制 `wsl-hub`（命令名待定，可用 `wh` / `wslh`）；Rust + Ratatui 为备选。
+- 结构：`cmd/`（入口与 shell wrapper）、`internal/apps`（Linux + Windows 程序源与缓存）、`internal/places`（书签、zoxide、盘符）、`internal/files`（浏览、预览）、`internal/ui`（Bubble Tea 模型/视图/主题）、`internal/win`（explorer/clip/wslpath 封装）。
+- MVP（v0.1）：三视图 + 帮助层 + 启动 + cd 回传 + 资源管理器/默认程序/复制路径 + 缓存。
+- v0.2：文件操作（确认 + 回收站）、多选、ripgrep 全文搜索、重命名/批量。
+- 以后：Windows Terminal 配置、压缩包/图片/PDF 预览、标签页、tmux 联动。
+
+## 7. 鼠标操作（设计板 v0.1.1 新增）
+
+- 终端开启 mouse reporting（Bubble Tea `WithMouseCellMotion()`），默认 `mouse = true`；`--no-mouse` / 配置可关闭，关闭后恢复终端原生文本选择。
+- **单击列表行**：选中并刷新右侧预览（等价 `↑↓` / `j k`）。
+- **双击列表行**：执行默认动作 —— 启动程序 / 进入目录 / 打开文件（等价 `Enter`；双击判定：同一点击位置 400ms 内两次）。
+- **单击顶部页签 / 筛选徽标 / 面包屑**：切换视图、切换筛选、跳到上级目录。
+- **预览区按钮**：启动、打开位置、进入、资源管理器、Windows 打开、复制路径都做成可点击按钮；所有按钮旁边同时显示等价快捷键。
+- **滚轮**：按指针所在区域滚动列表或预览（`tea.MouseButtonWheelUp/Down`）；在 tmux 中需 `set -g mouse on`。
+- **右键不承担功能**：Windows Terminal 右键默认是粘贴，避免冲突；需要更多动作时用预览区按钮或 `?` 帮助层。
+- 实现：Bubble Tea 每帧记录可点击矩形（tab、行、按钮、面包屑），在 `MouseMsg` 里按坐标命中；窗口 resize 时重算；所有鼠标动作都有键盘等价路径。终端开启 mouse reporting 后原生拖选文本需按住 `Shift`（Windows Terminal / GNOME Terminal 惯例）。
+
+## 8. 启动程序时 wsl-hub 的去向
+
+- **GUI 程序（Linux 或 Windows）**：后台拉起，不占用终端，wsl-hub 界面保持不动；启动失败 1.5 秒内提示错误与日志。
+- **CLI 程序**：**不会结束 wsl-hub**。用 Bubble Tea 的 `tea.ExecProcess` 暂时挂起 TUI、释放终端给 CLI 程序（nvim、ssh、top、docker 等都能正常用），等它退出后自动恢复界面，并显示一条「xxx 已退出（code N）」的 toast。只有用户按 `q` / `Ctrl+C` 退出 wsl-hub 本身时，它才结束并让 shell `cd` 到当前目录。
+- 例外：CLI 程序如果是常驻服务（不退出），界面会一直等它；`Ctrl+C` 只结束该程序并回到 wsl-hub。
+
+## 9. 待拍板
+
+1. 名字与命令名：`wsl-hub` / `wh` / `wslh`？
+2. MVP 是否只读（建议是，操作放 v0.2）？
+3. 技术栈：Go + Bubble Tea（推荐）还是 Rust + Ratatui？（两者都支持鼠标事件）
