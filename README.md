@@ -22,6 +22,16 @@
  输入  筛选   Enter  启动   Ctrl+Enter  资源管理器   Ctrl+E  参数   Ctrl+X  exe   F1  帮助   Esc  清空/退出
 ```
 
+## 一键安装（Release）
+
+```sh
+curl -fsSL https://github.com/p-nickzhang-q/wsl-hub/releases/latest/download/install.sh | bash
+```
+
+脚本按 `uname -m` 选择 amd64 / arm64 包，把 `wh` 装到 `~/.local/bin/wh`，并把 `wh` 的 cd 包装函数写入 `~/.bashrc` / `~/.zshrc`（已存在则跳过）。之后执行 `source ~/.bashrc`（或新开终端）即可 `wh`。
+
+也可以手动从 [Releases](https://github.com/p-nickzhang-q/wsl-hub/releases) 下载 `wsl-hub-linux-amd64.tar.gz` / `wsl-hub-linux-arm64.tar.gz`，解压后把 `wh` 放到 PATH。
+
 ## 构建与安装
 
 需要 Go 1.21+（本机使用 Go 1.27.5）。依赖只有 Bubble Tea v1 + Lipgloss。
