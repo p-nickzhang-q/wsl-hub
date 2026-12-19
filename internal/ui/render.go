@@ -77,7 +77,7 @@ func renderTiny(m *Model, w, h int) string {
 		"◆ wsl-hub",
 		"终端窗口太小",
 		fmt.Sprintf("当前 %d×%d · 至少 60×16", w, h),
-		"q 退出 · ? 帮助",
+		"Ctrl+C 退出 · F1 帮助",
 	}
 	for len(lines) < h {
 		lines = append(lines, "")
@@ -192,20 +192,21 @@ func filterRow(m *Model, w int, g geometry, f *Frame, now time.Time) string {
 		avail = 4
 	}
 	query := m.Query()
-	if query == "" && !m.filterMode {
-		placeholder := "搜索程序…"
+	if avail > 1 {
+		avail-- // leave one cell for the cyan input caret
+	}
+	if query == "" {
+		placeholder := "输入即筛选程序…"
 		if m.view == ViewPlaces {
-			placeholder = "跳转…"
+			placeholder = "输入即跳转…"
 		} else if m.view == ViewFiles {
-			placeholder = "筛选当前目录…"
+			placeholder = "输入即筛选当前目录…"
 		}
 		lb.add(truncatePlain(placeholder, avail), st(Colors.Dim, Colors.Bg))
 	} else {
 		lb.add(truncatePlain(query, avail), st(Colors.Text, Colors.Bg))
 	}
-	if m.filterMode {
-		lb.add("▏", st(Colors.Cyan, Colors.Bg))
-	}
+	lb.add("▏", st(Colors.Cyan, Colors.Bg))
 	if m.view == ViewFiles {
 		info := m.fileCountLabel()
 		iw := swidth(info)
@@ -417,51 +418,52 @@ type hintPair struct{ key, label string }
 func footerHints(m *Model) []hintPair {
 	if m.help {
 		return []hintPair{
-			{"Esc", "关闭帮助"},
+			{"Esc/F1", "关闭帮助"},
 			{"Tab", "切换视图"},
-			{"?", "关闭"},
-			{"q", "退出"},
+			{"Ctrl+C", "退出"},
 		}
 	}
 	switch m.view {
 	case ViewApps:
 		return []hintPair{
+			{"输入", "筛选"},
 			{"Enter", "启动"},
 			{"Ctrl+Enter", "资源管理器"},
-			{"e", "参数"},
-			{"r", "刷新"},
-			{"Tab", "切换视图"},
-			{"/", "筛选"},
-			{"?", "帮助"},
-			{"q", "退出"},
+			{"Ctrl+E", "参数"},
+			{"F1", "帮助"},
+			{"Ctrl+X", "exe"},
+			{"Ctrl+R", "刷新"},
+			{"Esc", "清空/退出"},
 		}
 	case ViewPlaces:
 		return []hintPair{
-			{"Enter", "进入并切到文件"},
+			{"输入", "筛选"},
+			{"Enter", "进入"},
 			{"Ctrl+Enter", "资源管理器"},
-			{"b", "收藏"},
-			{"d", "删除书签"},
-			{"Tab", "切视图"},
-			{"?", "帮助"},
-			{"q", "退出"},
+			{"Ctrl+B", "收藏"},
+			{"Ctrl+D", "删除"},
+			{"F1", "帮助"},
+			{"Ctrl+R", "刷新"},
+			{"Esc", "清空/退出"},
 		}
 	default:
 		return []hintPair{
+			{"输入", "筛选"},
 			{"Enter", "进入/打开"},
-			{"Ctrl+Enter", "资源管理器"},
-			{"w", "Windows 打开"},
-			{"y/Y", "复制路径"},
-			{"b", "收藏本目录"},
-			{".", "隐藏文件"},
-			{"?", "帮助"},
-			{"q", "退出"},
+			{"Ctrl+W", "Win 打开"},
+			{"Ctrl+Y", "复制 Win"},
+			{"F1", "帮助"},
+			{"Ctrl+Shift+Y", "复制 WSL"},
+			{"Backspace", "上级"},
+			{"F2", "隐藏"},
+			{"Esc", "清空/退出"},
 		}
 	}
 }
 
 func footerPush(m *Model) string {
 	if m.help {
-		return "vim 键位与方向键都可用 · 鼠标点击页签也可以切换"
+		return "任意字符输入即筛选；Esc 清空 / 退出；Ctrl+C 立即退出"
 	}
 	switch m.view {
 	case ViewApps:
@@ -882,6 +884,16 @@ func shortKey(key string) string {
 		return "⏎"
 	case "Ctrl+Enter":
 		return "⌃⏎"
+	case "Ctrl+E":
+		return "⌃E"
+	case "Ctrl+B":
+		return "⌃B"
+	case "Ctrl+W":
+		return "⌃W"
+	case "Ctrl+Y":
+		return "⌃Y"
+	case "Ctrl+Shift+Y":
+		return "⌃⇧Y"
 	}
 	return key
 }
@@ -1034,11 +1046,11 @@ func (m *Model) appPreview(a apps.App, now time.Time) previewPane {
 	if a.ExecRaw != "" && a.ExecRaw != a.CommandLine() {
 		p.body = append(p.body, pLine{"Exec: " + a.ExecRaw, pDim})
 	}
-	p.hint = "Enter 启动 · Ctrl+Enter 打开位置 · e 编辑参数"
+	p.hint = "Enter 启动 · Ctrl+Enter 打开位置 · Ctrl+E 编辑参数"
 	p.buttons = []buttonSpec{
 		{"app:start", "启动", "Enter", true},
 		{"app:reveal", "打开位置", "Ctrl+Enter", false},
-		{"app:edit", "编辑参数", "e", false},
+		{"app:edit", "编辑参数", "Ctrl+E", false},
 	}
 	return p
 }
@@ -1092,7 +1104,7 @@ func (m *Model) placePreview(pl places.Place, now time.Time) previewPane {
 	p.buttons = []buttonSpec{
 		{"place:enter", "进入", "Enter", true},
 		{"place:explorer", "资源管理器", "Ctrl+Enter", false},
-		{"place:bookmark", "收藏", "b", false},
+		{"place:bookmark", "收藏", "Ctrl+B", false},
 	}
 	return p
 }
@@ -1133,7 +1145,7 @@ func (m *Model) filesPreview(g geometry, now time.Time) previewPane {
 		} else {
 			p.kv = append(p.kv, kvPair{"目录", "（空）"})
 		}
-		p.hint = "q 退出 · b 收藏当前目录"
+		p.hint = "Ctrl+C 退出 · Ctrl+B 收藏当前目录"
 		p.buttons = []buttonSpec{{"file:explorer", "资源管理器", "Ctrl+Enter", true}}
 		return p
 	}
@@ -1219,12 +1231,13 @@ func (m *Model) filesPreview(g geometry, now time.Time) previewPane {
 	if e.IsParent || e.IsDir {
 		p.hint = "Ctrl+Enter 在 Windows 资源管理器打开"
 	} else {
-		p.hint = "w 用 Windows 默认程序打开 · Y 复制 Windows 路径"
+		p.hint = "Ctrl+W Windows 打开 · Ctrl+Y 复制 Win · Ctrl+Shift+Y 复制 WSL"
 	}
 	p.buttons = []buttonSpec{
 		{"file:explorer", "资源管理器", "Ctrl+Enter", true},
-		{"file:openwin", "Windows 打开", "w", false},
-		{"file:copy", "复制路径", "Y", false},
+		{"file:openwin", "Windows 打开", "Ctrl+W", false},
+		{"file:copy", "复制 Win 路径", "Ctrl+Y", false},
+		{"file:copywsl", "复制 WSL 路径", "Ctrl+Shift+Y", false},
 	}
 	return p
 }

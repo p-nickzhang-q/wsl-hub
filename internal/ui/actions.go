@@ -143,7 +143,6 @@ func (m *Model) enterSelectedPlace() tea.Cmd {
 	cmd, changed := m.changeDir(p.Path, "")
 	if changed {
 		m.view = ViewFiles
-		m.filterMode = false
 		m.onViewChanged()
 	}
 	return cmd
@@ -484,6 +483,8 @@ func (m *Model) runButton(id string) tea.Cmd {
 		return m.openWithWindows()
 	case "file:copy":
 		return m.copyPath(true)
+	case "file:copywsl":
+		return m.copyPath(false)
 	case "confirm:yes":
 		return m.confirmDelete(true)
 	case "confirm:no":

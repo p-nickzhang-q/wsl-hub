@@ -112,13 +112,13 @@ func TestFrameHitGeometry(t *testing.T) {
 		t.Fatal("preview should be shown at 100 cols")
 	}
 	// Places view.
-	h.rune('2')
+	h.goView(ViewPlaces)
 	f = BuildFrame(h.m)
 	if got := len(f.HitsOfKind(HitChip)); got != 4 {
 		t.Errorf("place chips = %d", got)
 	}
-	// Files view: crumbs + 3 buttons.
-	h.rune('3')
+	// Files view: crumbs + buttons.
+	h.goView(ViewFiles)
 	f = BuildFrame(h.m)
 	crumbs := f.HitsOfKind(HitCrumb)
 	if len(crumbs) == 0 {
@@ -134,7 +134,7 @@ func TestFrameHitGeometry(t *testing.T) {
 		}
 	}
 	btns = hitsByID(f, HitButton)
-	for _, id := range []string{"file:explorer", "file:openwin", "file:copy"} {
+	for _, id := range []string{"file:explorer", "file:openwin", "file:copy", "file:copywsl"} {
 		if _, ok := btns[id]; !ok {
 			t.Errorf("missing files button %q", id)
 		}
@@ -269,7 +269,7 @@ func TestClickRowSelectsAndDoubleClickEnters(t *testing.T) {
 	os.MkdirAll(filepath.Dir(h.paths.DirSelectorConf), 0o755)
 	os.WriteFile(h.paths.DirSelectorConf, []byte("kura|"+h.dir+"\n开发|"+target+"\n"), 0o644)
 	h.m.reloadBookmarks()
-	h.rune('2')
+	h.goView(ViewPlaces)
 	h.m.cursor[ViewPlaces] = 0
 	h.m.refreshPreview()
 	h.syncFrame()
@@ -315,7 +315,7 @@ func TestClickRowSelectsAndDoubleClickEnters(t *testing.T) {
 	os.MkdirAll(filepath.Dir(h2.paths.DirSelectorConf), 0o755)
 	os.WriteFile(h2.paths.DirSelectorConf, []byte("kura|"+h2.dir+"\n"), 0o644)
 	h2.m.reloadBookmarks()
-	h2.rune('2')
+	h2.goView(ViewPlaces)
 	rows2 := BuildFrame(h2.m).HitsOfKind(HitRow)
 	h2.click(rows2[0].Rect.X+2, rows2[0].Rect.Y)
 	h2.now = h2.now.Add(500 * time.Millisecond)
@@ -328,7 +328,7 @@ func TestClickRowSelectsAndDoubleClickEnters(t *testing.T) {
 	os.MkdirAll(filepath.Dir(h3.paths.DirSelectorConf), 0o755)
 	os.WriteFile(h3.paths.DirSelectorConf, []byte("kura|"+h3.dir+"\n"), 0o644)
 	h3.m.reloadBookmarks()
-	h3.rune('2')
+	h3.goView(ViewPlaces)
 	rows3 := BuildFrame(h3.m).HitsOfKind(HitRow)
 	h3.click(rows3[0].Rect.X+2, rows3[0].Rect.Y)
 	h3.now = h3.now.Add(100 * time.Millisecond)
@@ -367,7 +367,7 @@ func TestClickAppRowDoubleClickLaunches(t *testing.T) {
 
 func TestClickBreadcrumbs(t *testing.T) {
 	h := newHarness(t)
-	h.rune('3')
+	h.goView(ViewFiles)
 	uiDir := filepath.Join(h.dir, "internal", "ui")
 	h.m.dir = uiDir
 	h.m.reloadFiles(false)
@@ -422,7 +422,7 @@ func TestClickBreadcrumbs(t *testing.T) {
 
 func TestWheelScrolling(t *testing.T) {
 	h := newHarness(t)
-	h.rune('3')
+	h.goView(ViewFiles)
 	h.selectFile("big.txt")
 	h.settlePreview()
 	f := BuildFrame(h.m)
@@ -569,10 +569,10 @@ func TestModalConfirmButtons(t *testing.T) {
 	os.MkdirAll(filepath.Dir(conf), 0o755)
 	os.WriteFile(conf, []byte("kura|"+h.dir+"\n"), 0o644)
 	h.m.reloadBookmarks()
-	h.rune('2')
-	h.rune('d')
+	h.goView(ViewPlaces)
+	h.special(tea.KeyCtrlD)
 	if h.m.confirm == nil {
-		t.Fatal("d should open the confirm modal")
+		t.Fatal("Ctrl+D should open the confirm modal")
 	}
 	f := BuildFrame(h.m)
 	if len(f.HitsOfKind(HitRow)) != 0 {
@@ -591,7 +591,7 @@ func TestModalConfirmButtons(t *testing.T) {
 		t.Error("cancel must not delete the bookmark")
 	}
 	// Confirm via button.
-	h.rune('d')
+	h.special(tea.KeyCtrlD)
 	h.syncFrame()
 	yes := hitsByID(BuildFrame(h.m), HitButton)["confirm:yes"]
 	h.click(yes.Rect.X+1, yes.Rect.Y)
@@ -616,7 +616,7 @@ func TestClickedPlaceRowPreviewButton(t *testing.T) {
 	os.MkdirAll(filepath.Dir(h.paths.DirSelectorConf), 0o755)
 	os.WriteFile(h.paths.DirSelectorConf, []byte("kura|"+h.dir+"\n"), 0o644)
 	h.m.reloadBookmarks()
-	h.rune('2')
+	h.goView(ViewPlaces)
 	f := BuildFrame(h.m)
 	btns := hitsByID(f, HitButton)
 	enter, ok := btns["place:enter"]
@@ -628,7 +628,7 @@ func TestClickedPlaceRowPreviewButton(t *testing.T) {
 		t.Errorf("enter button: view=%v dir=%q", h.m.ViewName(), h.m.Dir())
 	}
 	// Explorer and bookmark buttons.
-	h.rune('2')
+	h.goView(ViewPlaces)
 	h.syncFrame()
 	f = BuildFrame(h.m)
 	h.fake.Calls = nil
@@ -685,7 +685,7 @@ func TestPlaceGroupHitRowsMatchFilteredItems(t *testing.T) {
 	os.WriteFile(h.paths.DirSelectorConf, []byte("a|"+h.home+"\nb|"+h.dir+"\n"), 0o644)
 	h.m.reloadBookmarks()
 	h.update(recentLoadedMsg{items: []places.RecentItem{{Path: h.home, Score: 3}}})
-	h.rune('2')
+	h.goView(ViewPlaces)
 	f := BuildFrame(h.m)
 	rows := f.HitsOfKind(HitRow)
 	placesList := h.m.visiblePlaces()

@@ -44,7 +44,7 @@ WH_INTEGRATION=1 go test -count=1 ./internal/apps -run TestIntegrationRealScan -
    `appsViewCache` / `placesViewCache` / `filesViewCache`：记录输入（数据 revision、过滤、查询、时间 bucket 等），只在输入变化时重建 `list` 与 `listLine`。`visibleApps()`、`buildListLines()`、`selectedApp()`、`itemKey()` 全部 O(1) 命中缓存；每帧不再排序、过滤或分配列表。revision 在扫描结果、usage、书签、最近、盘符、目录列表变化时递增。
 3. **预览异步 + 去抖（80 ms）+ 代数（generation）检查**
    - `refreshPreview()` 只做 bookkeeping（`previewGen++`、重置滚动），不做 I/O。
-   - `Update` 末尾 `ensurePreviewScheduled()` 在当前选中项无预览且没有挂起定时器/加载时，安排**唯一**一个 `tea.Tick(PreviewDebounce=80ms)`；按住 `j/k` 连续移动时 `previewGen` 不断递增，定时器只对最新一代生效，移动期间**零磁盘读取**。
+   - `Update` 末尾 `ensurePreviewScheduled()` 在当前选中项无预览且没有挂起定时器/加载时，安排**唯一**一个 `tea.Tick(PreviewDebounce=80ms)`；按住 `↓` / `Ctrl+N` 快速连续移动时 `previewGen` 不断递增，定时器只对最新一代生效，移动期间**零磁盘读取**。
    - `previewDueMsg(gen)` 校验 `gen == previewGen` 后返回 `previewLoadCmd`（`tea.Cmd` 在 UI goroutine 之外执行 `StatDir` / `PreviewEntry` / `wslpath`）；`previewLoadedMsg(gen,key,...)` 再次校验代数与 key，过期结果直接丢弃。
    - 选中行高亮不等待预览：光标和列表立即更新，预览区在加载期间显示已有元数据（size/mtime/mode 来自目录列表）+「载入预览…」，不会渲染旧文件内容。
    - 预览缓存（按 selection key，上限 128 条）：移回看过的条目不再读盘；`r` / 切换目录时清空。
@@ -77,7 +77,7 @@ WH_INTEGRATION=1 go test -count=1 ./internal/apps -run TestIntegrationRealScan -
 
 ## 回归测试
 
-- `TestPreviewAsyncDebouncedAndCoalesced`：12 次快速 `j` 期间 `LoadFilePreview`/`StatDir` 调用次数 = 0；过期定时器 / 过期代数的加载结果被丢弃；最终选中项只加载 1 次；回到已缓存条目 0 次 I/O。
+- `TestPreviewAsyncDebouncedAndCoalesced`：12 次快速按 `↓`（原 `j`）期间 `LoadFilePreview`/`StatDir` 调用次数 = 0；过期定时器 / 过期代数的加载结果被丢弃；最终选中项只加载 1 次；回到已缓存条目 0 次 I/O。
 - `TestSelectionImmediateWhilePreviewPending`：去抖未触发时选中行已更新、显示「载入预览…」占位，不阻塞、不显示旧内容。
 - `TestViewIsPureNoDiskOrRunnerCalls`：连续 30 次 `View()` 的 `StatDir` / `LoadFilePreview` 计数为 0、`Runner` 调用数不变；磁盘文件改动不会被 `View` 读到，按 `r` 后才刷新；Places 视图同样为 0 I/O、0 子进程。
 - `BenchmarkCursorMoveFilesSlowPreview`：3 ms 慢预览加载下 `Update+View` 仍 ~0.6 ms。

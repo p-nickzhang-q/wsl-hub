@@ -176,7 +176,6 @@ type Model struct {
 	view         View
 	help         bool
 	helpPrev     View
-	filterMode   bool
 	queries      [3]string
 	appFilter    AppFilter
 	placeFilter  PlaceFilter
@@ -1074,6 +1073,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if ctrlEnterFromMsg(msg) {
 			return m, m.globalExplorer()
 		}
+		if ctrlShiftYFromMsg(msg) {
+			return m, m.copyPath(false)
+		}
 		return m, nil
 	}
 }
@@ -1132,8 +1134,17 @@ func (m *Model) setToast(text string, kind ToastKind) tea.Cmd {
 }
 
 // Key handling ---------------------------------------------------------------
+//
+// Input is fzf-style: in normal mode every printable character (including
+// q/j/k/g/l/e/d/w/r/y/b/h, digits, '/', '?', '.', space) is appended to the
+// current view's query. There are no printable single-key shortcuts; actions
+// live on Enter/Tab/Esc/F-keys and Ctrl+<key> combinations.
 
 func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Ctrl+C quits immediately from every mode (normal, help, confirm).
+	if msg.Type == tea.KeyCtrlC {
+		return m, m.quit()
+	}
 	if m.confirm != nil {
 		switch {
 		case msg.Type == tea.KeyEsc:
@@ -1155,11 +1166,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.help {
 		return m.handleHelpKey(msg)
 	}
+	// Alt+Enter is the reliable terminal alias for Ctrl+Enter.
 	if msg.Type == tea.KeyEnter && msg.Alt {
 		return m, m.globalExplorer()
-	}
-	if m.filterMode {
-		return m.handleFilterKey(msg)
 	}
 	switch msg.Type {
 	case tea.KeyCtrlC:
@@ -1183,16 +1192,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.goParent()
 		}
 		return m, nil
-	case tea.KeyUp:
+	case tea.KeyUp, tea.KeyCtrlP:
 		m.moveCursor(-1)
 		return m, nil
-	case tea.KeyDown:
+	case tea.KeyDown, tea.KeyCtrlN:
 		m.moveCursor(1)
 		return m, nil
-	case tea.KeyLeft:
-		return m, m.navLeft()
-	case tea.KeyRight:
-		return m, m.defaultAction()
 	case tea.KeyPgUp:
 		m.moveCursor(-m.pageSize())
 		return m, nil
@@ -1205,24 +1210,84 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyEnd:
 		m.setCursor(-1)
 		return m, nil
+	case tea.KeyCtrlE:
+		if m.view == ViewApps {
+			return m, m.editExtra()
+		}
+		return m, nil
+	case tea.KeyCtrlR:
+		return m, m.refresh()
+	case tea.KeyCtrlX:
+		if m.view == ViewApps {
+			return m, m.toggleShowWinExe()
+		}
+		return m, nil
+	case tea.KeyCtrlL:
+		if m.view == ViewApps {
+			return m, m.toggleAppFilter(AppFilterLinux)
+		}
+		return m, nil
+	case tea.KeyCtrlW:
+		switch m.view {
+		case ViewApps:
+			return m, m.toggleAppFilter(AppFilterWindows)
+		case ViewFiles:
+			return m, m.openWithWindows()
+		}
+		return m, nil
+	case tea.KeyCtrlG:
+		if m.view == ViewApps {
+			return m, m.toggleAppFilter(AppFilterGUI)
+		}
+		return m, nil
+	case tea.KeyCtrlU:
+		if m.view == ViewApps {
+			return m, m.toggleAppFilter(AppFilterCLI)
+		}
+		return m, nil
+	case tea.KeyCtrlB:
+		if m.view == ViewPlaces || m.view == ViewFiles {
+			return m, m.bookmarkCurrent()
+		}
+		return m, nil
+	case tea.KeyCtrlD:
+		if m.view == ViewPlaces {
+			return m, m.requestDeleteBookmark()
+		}
+		return m, nil
+	case tea.KeyCtrlY:
+		// Copy the Windows path. Most terminals collapse Ctrl+Shift+Y into
+		// Ctrl+Y; terminals supporting CSI-u/modifyOtherKeys send a distinct
+		// sequence handled in Update (ctrlShiftYFromMsg) and the Files preview
+		// buttons expose both copy actions too.
+		return m, m.copyPath(true)
+	case tea.KeyF1:
+		m.openHelp()
+		return m, nil
+	case tea.KeyF2:
+		if m.view == ViewFiles {
+			return m, m.toggleHidden()
+		}
+		return m, nil
 	case tea.KeySpace:
 		m.queries[m.view] += " "
 		m.onFilterChanged()
 		return m, nil
 	case tea.KeyRunes:
-		if len(msg.Runes) != 1 {
-			m.queries[m.view] += string(msg.Runes)
-			m.onFilterChanged()
-			return m, nil
+		for _, r := range msg.Runes {
+			if unicode.IsPrint(r) {
+				m.queries[m.view] += string(r)
+			}
 		}
-		return m.handleRune(msg.Runes[0])
+		m.onFilterChanged()
+		return m, nil
 	}
 	return m, nil
 }
 
 func (m *Model) handleHelpKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
-	case tea.KeyEsc:
+	case tea.KeyEsc, tea.KeyF1:
 		m.closeHelp()
 		return m, nil
 	case tea.KeyTab:
@@ -1233,168 +1298,53 @@ func (m *Model) handleHelpKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.switchView(-1)
 	case tea.KeyCtrlC:
 		return m, m.quit()
-	case tea.KeyRunes:
-		if len(msg.Runes) == 1 {
-			switch msg.Runes[0] {
-			case '?':
-				m.closeHelp()
-				return m, nil
-			case 'q':
-				return m, m.quit()
-			case '1':
-				return m, m.setView(ViewApps)
-			case '2':
-				return m, m.setView(ViewPlaces)
-			case '3':
-				return m, m.setView(ViewFiles)
-			}
-		}
 	}
 	return m, nil
 }
 
-func (m *Model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.Type {
-	case tea.KeyCtrlC:
-		return m, m.quit()
-	case tea.KeyEsc:
-		m.queries[m.view] = ""
-		m.filterMode = false
-		m.onFilterChanged()
-		return m, nil
-	case tea.KeyEnter:
-		m.filterMode = false
-		return m, nil
-	case tea.KeyBackspace:
-		q := []rune(m.queries[m.view])
-		if len(q) > 0 {
-			m.queries[m.view] = string(q[:len(q)-1])
-			m.onFilterChanged()
-		}
-		return m, nil
-	case tea.KeyTab:
-		m.filterMode = false
-		return m, m.switchView(1)
-	case tea.KeyShiftTab:
-		m.filterMode = false
-		return m, m.switchView(-1)
-	case tea.KeyUp:
-		m.moveCursor(-1)
-		return m, nil
-	case tea.KeyDown:
-		m.moveCursor(1)
-		return m, nil
-	case tea.KeySpace:
-		m.queries[m.view] += " "
-		m.onFilterChanged()
-		return m, nil
-	case tea.KeyRunes:
-		m.queries[m.view] += string(msg.Runes)
-		m.onFilterChanged()
-		return m, nil
-	}
-	return m, nil
-}
-
-func (m *Model) handleRune(r rune) (tea.Model, tea.Cmd) {
-	switch r {
-	case 'q':
-		return m, m.quit()
-	case '?':
-		m.openHelp()
-		return m, nil
-	case '/':
-		m.filterMode = true
-		return m, nil
-	case '1':
-		return m, m.setView(ViewApps)
-	case '2':
-		return m, m.setView(ViewPlaces)
-	case '3':
-		return m, m.setView(ViewFiles)
-	case 'j':
-		m.moveCursor(1)
-		return m, nil
-	case 'k':
-		m.moveCursor(-1)
-		return m, nil
-	case 'g':
-		m.setCursor(0)
-		return m, nil
-	case 'G':
-		if m.view == ViewApps {
-			return m, m.toggleAppFilter(AppFilterGUI)
-		}
-		m.setCursor(-1)
-		return m, nil
-	case 'h':
-		return m, m.navLeft()
-	case 'l':
-		return m, m.defaultAction()
-	case 'r':
-		return m, m.refresh()
-	case 'y':
-		return m, m.copyPath(false)
-	case 'Y':
-		return m, m.copyPath(true)
-	case 'e':
-		if m.view == ViewApps {
-			return m, m.editExtra()
-		}
-		return m, nil
-	case 'b':
-		return m, m.bookmarkCurrent()
-	case 'd':
-		if m.view == ViewPlaces {
-			return m, m.requestDeleteBookmark()
-		}
-		return m, nil
-	case 'w':
-		if m.view == ViewFiles {
-			return m, m.openWithWindows()
-		}
-		return m, nil
-	case '.':
-		if m.view == ViewFiles {
-			m.showHidden = !m.showHidden
-			_ = m.reloadFiles(true)
-			state := "关"
-			if m.showHidden {
-				state = "开"
-			}
-			return m, m.setToast("隐藏文件："+state, ToastInfo)
-		}
-		return m, nil
-	case 'X':
-		if m.view == ViewApps {
-			return m, m.toggleShowWinExe()
-		}
-	case 'L':
-		if m.view == ViewApps {
-			return m, m.toggleAppFilter(AppFilterLinux)
-		}
-	case 'W':
-		if m.view == ViewApps {
-			return m, m.toggleAppFilter(AppFilterWindows)
-		}
-	case 'C':
-		if m.view == ViewApps {
-			return m, m.toggleAppFilter(AppFilterCLI)
-		}
-	}
-	if unicode.IsPrint(r) && !unicode.IsSpace(r) {
-		m.queries[m.view] += string(r)
-		m.onFilterChanged()
-	}
-	return m, nil
-}
-
+// handleEsc clears a non-empty query; with an empty query it quits (writing
+// --cwd-file and saving state). Help and confirm modals intercept Esc first.
 func (m *Model) handleEsc() tea.Cmd {
 	if m.Query() != "" {
 		m.queries[m.view] = ""
 		m.onFilterChanged()
+		return nil
 	}
-	return nil
+	return m.quit()
+}
+
+// toggleHidden toggles dotfiles in the Files view (F2).
+func (m *Model) toggleHidden() tea.Cmd {
+	if m.view != ViewFiles {
+		return nil
+	}
+	m.showHidden = !m.showHidden
+	_ = m.reloadFiles(true)
+	state := "关"
+	if m.showHidden {
+		state = "开"
+	}
+	return m.setToast("隐藏文件："+state, ToastInfo)
+}
+
+// ctrlShiftYFromMsg recognises Ctrl+Shift+Y from terminals that support
+// CSI-u / xterm modifyOtherKeys. Terminals without enhanced keyboard
+// reporting send plain Ctrl+Y (or nothing) for this chord, so the WSL-path
+// copy is also available as a clickable preview button.
+func ctrlShiftYFromMsg(msg tea.Msg) bool {
+	s, ok := msg.(fmt.Stringer)
+	if !ok {
+		return false
+	}
+	raw, ok := ParseUnknownCSI(s.String())
+	if !ok {
+		return false
+	}
+	switch raw {
+	case "\x1b[121;6u", "\x1b[89;6u", "\x1b[27;6;121~", "\x1b[27;6;89~":
+		return true
+	}
+	return false
 }
 
 // State transitions ----------------------------------------------------------
@@ -1430,20 +1380,26 @@ func (m *Model) setCursor(idx int) {
 
 func (m *Model) onFilterChanged() {
 	m.cursor[m.view] = 0
+	// In the Files view the parent row always survives filtering; when a
+	// query is active, select the first real match so Enter opens it
+	// (fzf-style) instead of navigating to the parent directory.
+	if m.view == ViewFiles && strings.TrimSpace(m.Query()) != "" {
+		if list := m.visibleFiles(); len(list) > 1 && list[0].IsParent {
+			m.cursor[ViewFiles] = 1
+		}
+	}
 	m.scroll[m.view] = 0
 	m.clampCursor()
 	m.refreshPreview()
 }
 
 func (m *Model) onViewChanged() {
-	m.filterMode = false
 	m.clampCursor()
 	m.refreshPreview()
 }
 
 func (m *Model) setView(v View) tea.Cmd {
 	m.help = false
-	m.filterMode = false
 	m.view = v
 	m.clampCursor()
 	m.refreshPreview()
@@ -1458,7 +1414,6 @@ func (m *Model) switchView(delta int) tea.Cmd {
 func (m *Model) openHelp() {
 	m.helpPrev = m.view
 	m.help = true
-	m.filterMode = false
 }
 
 func (m *Model) closeHelp() {
@@ -1507,13 +1462,6 @@ func (m *Model) togglePlaceFilter(f PlaceFilter) tea.Cmd {
 	m.scroll[ViewPlaces] = 0
 	m.clampCursor()
 	m.refreshPreview()
-	return nil
-}
-
-func (m *Model) navLeft() tea.Cmd {
-	if m.view == ViewFiles {
-		return m.goParent()
-	}
 	return nil
 }
 

@@ -35,7 +35,7 @@ func TestPreviewAsyncDebouncedAndCoalesced(t *testing.T) {
 		t.Errorf("PreviewDebounce = %v, want 60–120ms", PreviewDebounce)
 	}
 	h := newHarness(t)
-	h.rune('3')
+	h.goView(ViewFiles)
 	h.settlePreview() // initial ".." preview
 	if h.m.previewKey != h.m.selectionKey() {
 		t.Fatalf("initial preview not settled: key=%q want=%q", h.m.previewKey, h.m.selectionKey())
@@ -45,7 +45,7 @@ func TestPreviewAsyncDebouncedAndCoalesced(t *testing.T) {
 	// Rapid selection changes: every key press moves the cursor immediately
 	// and renders, but no preview I/O runs while the user is still moving.
 	for i := 0; i < 12; i++ {
-		h.rune('j')
+		h.special(tea.KeyDown)
 		_ = h.view()
 	}
 	if h.loadPreviewCalls != 0 || h.statDirCalls != 0 {
@@ -99,14 +99,14 @@ func TestPreviewAsyncDebouncedAndCoalesced(t *testing.T) {
 
 	// Revisiting a cached entry after another selection applies the cached
 	// preview without touching disk again.
-	h.rune('k') // move away (main.go)
+	h.special(tea.KeyUp) // move away (main.go)
 	before := h.loadPreviewCalls
 	h.settlePreview()
 	if h.loadPreviewCalls != before+1 {
 		t.Fatalf("moving to uncached entry should load once: %d -> %d", before, h.loadPreviewCalls)
 	}
 	before = h.loadPreviewCalls
-	h.rune('j') // back to README.md (cached)
+	h.special(tea.KeyDown) // back to README.md (cached)
 	h.settlePreview()
 	if h.m.previewKey != wantKey {
 		t.Errorf("cached preview not restored: %q", h.m.previewKey)
@@ -118,7 +118,7 @@ func TestPreviewAsyncDebouncedAndCoalesced(t *testing.T) {
 
 func TestSelectionImmediateWhilePreviewPending(t *testing.T) {
 	h := newHarness(t)
-	h.rune('3')
+	h.goView(ViewFiles)
 	h.settlePreview()
 	h.loadPreviewCalls, h.statDirCalls = 0, 0
 	h.selectFile("big.txt")
@@ -150,7 +150,7 @@ func TestSelectionImmediateWhilePreviewPending(t *testing.T) {
 
 func TestViewIsPureNoDiskOrRunnerCalls(t *testing.T) {
 	h := newHarness(t)
-	h.rune('3')
+	h.goView(ViewFiles)
 	h.selectFile("main.go")
 	h.settlePreview()
 	if h.loadPreviewCalls == 0 {
@@ -182,7 +182,7 @@ func TestViewIsPureNoDiskOrRunnerCalls(t *testing.T) {
 	if !strings.Contains(out, "package main") {
 		t.Errorf("cached preview missing from view: %s", out)
 	}
-	h.rune('r')
+	h.special(tea.KeyCtrlR)
 	h.settlePreview()
 	if out = h.view(); !strings.Contains(out, "CHANGED CONTENT") {
 		t.Errorf("refresh did not reload preview: %s", out)
@@ -193,7 +193,7 @@ func TestViewIsPureNoDiskOrRunnerCalls(t *testing.T) {
 	os.MkdirAll(filepath.Dir(h.paths.DirSelectorConf), 0o755)
 	os.WriteFile(h.paths.DirSelectorConf, []byte("kura|"+h.dir+"\n"), 0o644)
 	h.m.reloadBookmarks()
-	h.rune('2')
+	h.goView(ViewPlaces)
 	h.settlePreview()
 	h.loadPreviewCalls, h.statDirCalls = 0, 0
 	callsBefore = len(h.fake.Calls)
@@ -228,43 +228,39 @@ func TestAppsXToggleHidesWinExeByDefault(t *testing.T) {
 		t.Fatalf("default apps = %v, want 3", names)
 	}
 	// Windows filter also excludes them by default (Start Menu only).
-	h.rune('W')
+	h.special(tea.KeyCtrlW)
 	names = visibleAppNames(h.m)
 	if len(names) != 1 || names[0] != "Windows Terminal" {
 		t.Fatalf("Windows filter by default = %v", names)
 	}
 	// Searching does not reveal hidden exe entries.
-	h.rune('/')
 	h.text("calc")
-	h.special(tea.KeyEnter)
 	if got := visibleAppNames(h.m); len(got) != 0 {
 		t.Fatalf("search revealed hidden WinExe: %v", got)
 	}
 	h.special(tea.KeyEsc)
-	h.rune('W') // back to all
+	h.special(tea.KeyCtrlW) // back to all
 
-	// X shows Windows PATH exe entries; state is exposed on the chip.
-	h.rune('X')
+	// Ctrl+X shows Windows PATH exe entries; state is exposed on the chip.
+	h.special(tea.KeyCtrlX)
 	if !h.m.showWinExe {
-		t.Fatal("X should enable WinExe entries")
+		t.Fatal("Ctrl+X should enable WinExe entries")
 	}
 	if h.m.toast == nil || h.m.toast.kind != ToastInfo || !strings.Contains(h.m.toast.text, "显示") {
-		t.Errorf("X toast = %+v", h.m.toast)
+		t.Errorf("Ctrl+X toast = %+v", h.m.toast)
 	}
 	names = visibleAppNames(h.m)
 	if !containsStr(names, "calc") || len(names) != 4 {
-		t.Fatalf("apps with X on = %v", names)
+		t.Fatalf("apps with Ctrl+X on = %v", names)
 	}
-	h.rune('/')
 	h.text("calc")
-	h.special(tea.KeyEnter)
 	if got := visibleAppNames(h.m); len(got) != 1 || got[0] != "calc" {
-		t.Fatalf("search with X on = %v", got)
+		t.Fatalf("search with Ctrl+X on = %v", got)
 	}
 	h.special(tea.KeyEsc)
-	h.rune('W')
+	h.special(tea.KeyCtrlW)
 	if got := visibleAppNames(h.m); len(got) != 2 {
-		t.Fatalf("Windows filter with X on = %v", got)
+		t.Fatalf("Windows filter with Ctrl+X on = %v", got)
 	}
 
 	// The EXE chip toggles the same flag.
@@ -285,10 +281,10 @@ func TestAppsXToggleHidesWinExeByDefault(t *testing.T) {
 	if !h.m.showWinExe {
 		t.Error("EXE chip click should enable WinExe entries")
 	}
-	// X toggles off again.
-	h.rune('X')
+	// Ctrl+X toggles off again.
+	h.special(tea.KeyCtrlX)
 	if h.m.showWinExe {
-		t.Error("X should toggle WinExe off")
+		t.Error("Ctrl+X should toggle WinExe off")
 	}
 }
 

@@ -23,15 +23,23 @@ const usageText = `wsl-hub (wh) — WSL 终端工作台：启动程序、跳转�
 用法:
   wh [选项]
 
-视图与按键:
-  1 / 2 / 3 或 Tab     切换 启动台 / 目录 / 文件
-  / 或直接输入         筛选；Esc 清空
-  j/k ↑/↓ g/G          移动；h/l ←/→ 上级 / 进入
+视图与按键（fzf 风格：普通模式下所有可打印字符都输入到当前视图的筛选框）:
+  页签 1 启动台 / 2 目录 / 3 文件 或 ? 帮助 可点击；Tab / Shift+Tab 切换视图
+  任意可打印字符       输入即筛选（Backspace 删最后一个字符）
+  ↑/↓ 或 Ctrl+P/N      移动选中行；PgUp/PgDn 翻页；Home/End 首尾
   Enter                启动程序 / 进入目录 / 打开文件
-  启动台: L/W/G/C 过滤 Linux/Windows/GUI/CLI；X 显示/隐藏 Windows PATH exe（默认隐藏）
   Ctrl+Enter (或 Alt+Enter)  在 Windows 资源管理器中打开
-  ?                    帮助层；Esc 关闭
-  q / Ctrl+C           退出（写 --cwd-file 以便 shell cd）
+  启动台: Ctrl+E 编辑参数；Ctrl+R 刷新；Ctrl+X 显示/隐藏 PATH exe；
+          Ctrl+L / Ctrl+W 只看 Linux / Windows；Ctrl+G / Ctrl+U 只看 GUI / CLI
+  目录:   Ctrl+B 收藏；Ctrl+D 删除书签（y/n 确认）；Ctrl+R 刷新
+  文件:   Ctrl+W Windows 默认程序打开；Ctrl+Y 复制 Windows 路径；
+          Ctrl+Shift+Y 复制 WSL 路径（不支持时用预览区按钮）；Ctrl+B 收藏；
+          F2 切换隐藏文件；Ctrl+R 刷新；Backspace 上级目录（筛选为空时）
+  Ctrl+R               刷新当前视图
+  F1                   帮助层（Esc 或 F1 关闭）
+  Esc                  有筛选先清空；为空时退出并写 --cwd-file
+  Ctrl+C               立即退出（任何模式）并写 --cwd-file 以便 shell cd
+  确认框（删除书签）保留 y / Enter 确认，n / Esc 取消
 
 选项:
   --cwd-file <path>    退出时把当前目录写入该文件（配合 shell/wh.sh 实现退出后 cd）
@@ -52,7 +60,7 @@ const usageText = `wsl-hub (wh) — WSL 终端工作台：启动程序、跳转�
 
 Shell wrapper（退出后自动 cd）:
   source shell/wh.sh
-  wh            # 在 TUI 里选好目录，按 q 退出后 shell 已经在那个目录
+  wh            # 在 TUI 里选好目录，按 Esc（筛选为空）或 Ctrl+C 退出后 shell 已在该目录
 `
 
 func main() {

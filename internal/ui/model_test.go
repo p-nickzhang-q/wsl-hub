@@ -171,6 +171,41 @@ func (h *testHarness) special(t tea.KeyType) tea.Cmd {
 	return h.key(tea.KeyMsg{Type: t})
 }
 
+func (h *testHarness) msg(m tea.Msg) tea.Cmd {
+	h.t.Helper()
+	_, cmd := h.m.Update(m)
+	h.syncFrame()
+	return cmd
+}
+
+// ctrl sends a control key / function key.
+func (h *testHarness) ctrl(t tea.KeyType) tea.Cmd { return h.special(t) }
+
+// ctrlShiftY sends a kitty CSI-u Ctrl+Shift+Y sequence; terminals without
+// enhanced keyboard reporting collapse the chord into Ctrl+Y.
+func (h *testHarness) ctrlShiftY() tea.Cmd {
+	return h.msg(csiString("?CSI[49 50 49 59 54 117]?"))
+}
+
+// goView switches views with Tab until v is active.
+func (h *testHarness) goView(v View) {
+	h.t.Helper()
+	for i := 0; i < 3 && h.m.view != v; i++ {
+		h.special(tea.KeyTab)
+	}
+	if h.m.view != v {
+		h.t.Fatalf("could not switch to view %v (at %v)", v, h.m.view)
+	}
+}
+
+// escQuitAndClear clears any query in the active view with Esc.
+func (h *testHarness) clearQuery() {
+	h.t.Helper()
+	if h.m.Query() != "" {
+		h.special(tea.KeyEsc)
+	}
+}
+
 func (h *testHarness) syncFrame() {
 	h.m.frame = BuildFrame(h.m)
 }
@@ -315,15 +350,13 @@ func mustContain(t *testing.T, s, sub string) {
 func TestQuitWritesCwdFileAndFinalize(t *testing.T) {
 	cwdFile := filepath.Join(t.TempDir(), "nested", "cwd.txt")
 	h := newHarness(t, func(o *Options) { o.CwdFile = cwdFile })
-	h.special(tea.KeyTab)
-	h.rune('2') // files
-	h.special(tea.KeyTab)
-	h.rune('3')
+	h.goView(ViewFiles)
 	h.m.dir = filepath.Join(h.dir, "internal")
 	h.m.reloadFiles(false)
-	cmd := h.rune('q')
+	// Esc with an empty query quits and writes --cwd-file.
+	cmd := h.special(tea.KeyEsc)
 	if cmd == nil {
-		t.Fatal("q should return tea.Quit")
+		t.Fatal("Esc with empty query should quit")
 	}
 	if !h.m.quitCalled {
 		t.Error("quitCalled not set")
@@ -347,11 +380,22 @@ func TestQuitWritesCwdFileAndFinalize(t *testing.T) {
 	if string(data) != "changed" {
 		t.Error("Finalize should only run once")
 	}
-	// Ctrl+C also quits.
+	// Ctrl+C quits immediately even with a non-empty query; q is typed.
 	h2 := newHarness(t, func(o *Options) { o.CwdFile = cwdFile })
+	h2.goView(ViewFiles)
+	h2.text("q")
+	if h2.m.Query() != "q" || h2.m.quitCalled {
+		t.Fatalf("typing q must only filter: query=%q quit=%v", h2.m.Query(), h2.m.quitCalled)
+	}
+	if err := os.Remove(cwdFile); err != nil {
+		t.Fatal(err)
+	}
 	h2.special(tea.KeyCtrlC)
 	if !h2.m.quitCalled {
 		t.Error("ctrl+c should quit")
+	}
+	if _, err := os.Stat(cwdFile); err != nil {
+		t.Errorf("ctrl+c did not write cwd file: %v", err)
 	}
 }
 
@@ -360,39 +404,47 @@ func TestTabsAndViewSwitching(t *testing.T) {
 	if h.m.ViewName() != ViewApps {
 		t.Fatalf("initial view = %v", h.m.ViewName())
 	}
-	h.rune('2')
+	h.special(tea.KeyTab)
 	if h.m.ViewName() != ViewPlaces {
-		t.Errorf("after 2: %v", h.m.ViewName())
+		t.Errorf("after Tab: %v", h.m.ViewName())
 	}
-	h.rune('3')
+	h.special(tea.KeyTab)
 	if h.m.ViewName() != ViewFiles {
-		t.Errorf("after 3: %v", h.m.ViewName())
+		t.Errorf("after Tab: %v", h.m.ViewName())
 	}
-	h.special(tea.KeyTab) // wraps to apps
+	h.special(tea.KeyTab) // wraps
 	if h.m.ViewName() != ViewApps {
-		t.Errorf("after Tab from files: %v", h.m.ViewName())
+		t.Errorf("after Tab wrap: %v", h.m.ViewName())
 	}
-	h.special(tea.KeyShiftTab) // wraps to files
+	h.special(tea.KeyShiftTab) // wraps backwards
 	if h.m.ViewName() != ViewFiles {
-		t.Errorf("after Shift+Tab from apps: %v", h.m.ViewName())
+		t.Errorf("after Shift+Tab wrap: %v", h.m.ViewName())
 	}
-	h.special(tea.KeyTab) // files -> apps
-	h.rune('1')
+	h.special(tea.KeyShiftTab)
+	if h.m.ViewName() != ViewPlaces {
+		t.Errorf("after Shift+Tab: %v", h.m.ViewName())
+	}
+	h.special(tea.KeyShiftTab)
 	if h.m.ViewName() != ViewApps {
-		t.Errorf("after 1: %v", h.m.ViewName())
+		t.Errorf("after Shift+Tab: %v", h.m.ViewName())
 	}
+	// Digits no longer switch views; they are query text.
+	h.text("2")
+	if h.m.ViewName() != ViewApps || h.m.Query() != "2" {
+		t.Fatalf("typing 2: view=%v query=%q", h.m.ViewName(), h.m.Query())
+	}
+	h.clearQuery()
 	// Queries are per-view: typing in Apps must not leak into Places.
-	h.rune('/')
 	h.text("docker")
-	h.special(tea.KeyEnter)
 	if h.m.Query() != "docker" {
 		t.Fatalf("apps query = %q", h.m.Query())
 	}
-	h.rune('2')
-	if h.m.Query() != "" {
-		t.Errorf("places query should start empty, got %q", h.m.Query())
+	h.special(tea.KeyTab)
+	if h.m.ViewName() != ViewPlaces || h.m.Query() != "" {
+		t.Errorf("places: view=%v query=%q", h.m.ViewName(), h.m.Query())
 	}
-	h.rune('1')
+	h.special(tea.KeyTab) // files
+	h.special(tea.KeyTab) // back to apps
 	if h.m.Query() != "docker" {
 		t.Errorf("apps query lost: %q", h.m.Query())
 	}
@@ -405,65 +457,84 @@ func TestCursorMovementAndAppFilters(t *testing.T) {
 	if got := h.m.visibleApps(); len(got) != 3 || got[0].Name != "docker" {
 		t.Fatalf("visible apps = %+v", got)
 	}
-	h.rune('j')
-	if h.m.cursor[ViewApps] != 1 {
-		t.Errorf("j cursor = %d", h.m.cursor[ViewApps])
-	}
 	h.special(tea.KeyDown)
-	if h.m.cursor[ViewApps] != 2 {
-		t.Errorf("down cursor = %d", h.m.cursor[ViewApps])
-	}
-	h.rune('k')
 	if h.m.cursor[ViewApps] != 1 {
-		t.Errorf("k cursor = %d", h.m.cursor[ViewApps])
+		t.Errorf("Down cursor = %d", h.m.cursor[ViewApps])
 	}
-	h.rune('g')
+	h.special(tea.KeyCtrlN)
+	if h.m.cursor[ViewApps] != 2 {
+		t.Errorf("Ctrl+N cursor = %d", h.m.cursor[ViewApps])
+	}
+	h.special(tea.KeyUp)
+	if h.m.cursor[ViewApps] != 1 {
+		t.Errorf("Up cursor = %d", h.m.cursor[ViewApps])
+	}
+	h.special(tea.KeyCtrlP)
 	if h.m.cursor[ViewApps] != 0 {
-		t.Errorf("g cursor = %d", h.m.cursor[ViewApps])
-	}
-	// G in the Apps view is the GUI filter, not "last".
-	h.rune('G')
-	if h.m.appFilter != AppFilterGUI {
-		t.Fatalf("G filter = %v", h.m.appFilter)
-	}
-	if got := h.m.visibleApps(); len(got) != 2 {
-		t.Errorf("GUI apps = %+v", got)
-	}
-	h.rune('G') // toggle back to all
-	if h.m.appFilter != AppFilterAll {
-		t.Errorf("G toggle off = %v", h.m.appFilter)
+		t.Errorf("Ctrl+P cursor = %d", h.m.cursor[ViewApps])
 	}
 	h.special(tea.KeyEnd)
 	if h.m.cursor[ViewApps] != 2 {
 		t.Errorf("End cursor = %d", h.m.cursor[ViewApps])
 	}
-	h.rune('L')
+	h.special(tea.KeyHome)
+	if h.m.cursor[ViewApps] != 0 {
+		t.Errorf("Home cursor = %d", h.m.cursor[ViewApps])
+	}
+	h.special(tea.KeyPgDown)
+	if h.m.cursor[ViewApps] != 2 {
+		t.Errorf("PgDown cursor = %d", h.m.cursor[ViewApps])
+	}
+	h.special(tea.KeyPgUp)
+	if h.m.cursor[ViewApps] != 0 {
+		t.Errorf("PgUp cursor = %d", h.m.cursor[ViewApps])
+	}
+	// Ctrl+G / Ctrl+L / Ctrl+W / Ctrl+U are the app filters (toggle).
+	h.special(tea.KeyCtrlG)
+	if h.m.appFilter != AppFilterGUI {
+		t.Fatalf("Ctrl+G filter = %v", h.m.appFilter)
+	}
+	if got := h.m.visibleApps(); len(got) != 2 {
+		t.Errorf("GUI apps = %+v", got)
+	}
+	h.special(tea.KeyCtrlG) // toggle back to all
+	if h.m.appFilter != AppFilterAll {
+		t.Errorf("Ctrl+G toggle off = %v", h.m.appFilter)
+	}
+	h.special(tea.KeyCtrlL)
 	if h.m.appFilter != AppFilterLinux || len(h.m.visibleApps()) != 2 {
-		t.Errorf("L filter = %v (%d apps)", h.m.appFilter, len(h.m.visibleApps()))
+		t.Errorf("Ctrl+L filter = %v (%d apps)", h.m.appFilter, len(h.m.visibleApps()))
 	}
-	h.rune('L') // toggle off
-	h.rune('W')
-	if got := h.m.visibleApps(); len(got) != 1 || got[0].Name != "Windows Terminal" {
-		t.Errorf("W filter = %+v", got)
+	h.special(tea.KeyCtrlL) // toggle off
+	h.special(tea.KeyCtrlW)
+	if h.m.appFilter != AppFilterWindows || len(h.m.visibleApps()) != 1 {
+		t.Errorf("Ctrl+W filter = %+v", h.m.visibleApps())
 	}
-	h.rune('C')
-	if got := h.m.visibleApps(); len(got) != 1 || got[0].Name != "docker" {
-		t.Errorf("C filter = %+v", got)
+	h.special(tea.KeyCtrlW)
+	h.special(tea.KeyCtrlU)
+	if got := h.m.visibleApps(); h.m.appFilter != AppFilterCLI || len(got) != 1 || got[0].Name != "docker" {
+		t.Errorf("Ctrl+U filter = %v %+v", h.m.appFilter, got)
 	}
-	h.rune('C') // off
+	h.special(tea.KeyCtrlU) // off
+	// j/k/g/G are plain query characters now: the cursor must not move.
+	before := h.m.cursor[ViewApps]
+	h.text("jk")
+	if h.m.Query() != "jk" || h.m.cursor[ViewApps] != before {
+		t.Errorf("typing jk: query=%q cursor=%d", h.m.Query(), h.m.cursor[ViewApps])
+	}
+	h.clearQuery()
 }
 
-func TestQueryFilterModeAndEsc(t *testing.T) {
+func TestQueryTypingBackspaceAndEsc(t *testing.T) {
 	h := newHarness(t)
 	h.setApps()
-	h.rune('/')
-	if !h.m.filterMode {
-		t.Fatal("/ should enter filter mode")
-	}
-	// In filter mode, letters that are normally commands become text.
-	h.text("dq") // 'd' and 'q' are commands outside filter mode
+	// Letters that used to be shortcuts are now query text (d, q, e, w, ...).
+	h.text("dq")
 	if h.m.Query() != "dq" {
-		t.Fatalf("filter query = %q", h.m.Query())
+		t.Fatalf("query = %q", h.m.Query())
+	}
+	if h.m.confirm != nil || len(h.execCalls) != 0 || h.m.quitCalled {
+		t.Fatal("typing d/q must not trigger delete, edit or quit")
 	}
 	h.special(tea.KeyBackspace)
 	if h.m.Query() != "d" {
@@ -474,45 +545,43 @@ func TestQueryFilterModeAndEsc(t *testing.T) {
 	if h.m.Query() != "" {
 		t.Errorf("query should be empty, got %q", h.m.Query())
 	}
+	// Typing filters immediately; Enter acts on the selection without
+	// leaving any special filter mode.
 	h.text("dock")
 	if got := h.m.visibleApps(); len(got) != 1 || got[0].Name != "docker" {
 		t.Fatalf("filtered apps = %+v", got)
 	}
 	h.special(tea.KeyEnter)
-	if h.m.filterMode {
-		t.Error("Enter should leave filter mode")
-	}
 	if h.m.Query() != "dock" {
 		t.Errorf("query should persist after Enter: %q", h.m.Query())
 	}
-	// Esc clears the filter outside filter mode.
+	if len(h.execCalls) != 1 {
+		t.Errorf("Enter on dock should launch the CLI app once: exec=%d", len(h.execCalls))
+	}
+	// Esc clears a non-empty query and does not quit.
 	h.special(tea.KeyEsc)
 	if h.m.Query() != "" {
 		t.Errorf("Esc should clear query: %q", h.m.Query())
 	}
-	// Esc inside filter mode clears and exits.
-	h.rune('/')
-	h.text("abc")
+	if h.m.quitCalled {
+		t.Error("Esc with a query must not quit")
+	}
+	// Plain "q" types into the query; "j" does not move.
+	h.text("j")
+	h.special(tea.KeySpace)
+	h.text("q")
+	if h.m.Query() != "j q" || h.m.quitCalled {
+		t.Errorf("typed query = %q quit=%v", h.m.Query(), h.m.quitCalled)
+	}
 	h.special(tea.KeyEsc)
-	if h.m.Query() != "" || h.m.filterMode {
-		t.Errorf("Esc in filter mode: query=%q filterMode=%v", h.m.Query(), h.m.filterMode)
-	}
-	// Unbound printable runes filter directly (outside filter mode).
-	h.text("v")
-	if h.m.Query() != "v" {
-		t.Errorf("direct typing query = %q", h.m.Query())
-	}
-	// Backspace outside filter mode edits the query.
-	h.special(tea.KeyBackspace)
-	if h.m.Query() != "" {
-		t.Errorf("backspace direct query = %q", h.m.Query())
-	}
-	// Apps matching includes source/command.
-	h.rune('/')
+	// Apps matching includes source/command; spaces work.
 	h.text("start menu")
-	h.special(tea.KeyEnter)
 	if got := h.m.visibleApps(); len(got) != 1 || got[0].Name != "Windows Terminal" {
 		t.Errorf("source match = %+v", got)
+	}
+	h.special(tea.KeyEsc)
+	if h.m.Query() != "" {
+		t.Errorf("query after Esc = %q", h.m.Query())
 	}
 }
 
@@ -621,10 +690,10 @@ func TestAppsCacheLoadedAndBackgroundScan(t *testing.T) {
 
 func TestHelpOverlayKeys(t *testing.T) {
 	h := newHarness(t)
-	h.rune('2')
-	h.rune('?')
+	h.goView(ViewPlaces)
+	h.special(tea.KeyF1)
 	if !h.m.help {
-		t.Fatal("? should open help")
+		t.Fatal("F1 should open help")
 	}
 	f := BuildFrame(h.m)
 	for _, hit := range f.Hits {
@@ -636,28 +705,39 @@ func TestHelpOverlayKeys(t *testing.T) {
 	mustContain(t, out, "全局")
 	mustContain(t, out, "鼠标")
 	mustContain(t, out, "双击列表行")
+	mustContain(t, out, "Ctrl+P/N")
+	// Typing printable characters inside help does nothing (no query, no view switch).
+	h.text("2q?")
+	if h.m.help && h.m.ViewName() == ViewPlaces && h.m.Query() == "" {
+		// still in help, view untouched, query untouched
+	} else {
+		t.Errorf("printable keys in help: help=%v view=%v query=%q", h.m.help, h.m.ViewName(), h.m.Query())
+	}
 	// Esc closes help and returns to the previous view.
 	h.special(tea.KeyEsc)
 	if h.m.help || h.m.ViewName() != ViewPlaces {
 		t.Errorf("after Esc: help=%v view=%v", h.m.help, h.m.ViewName())
 	}
+	if h.m.quitCalled {
+		t.Error("Esc closing help must not quit")
+	}
 	// Tab while help is open closes help and switches view.
-	h.rune('?')
+	h.special(tea.KeyF1)
 	h.special(tea.KeyTab)
 	if h.m.help || h.m.ViewName() != ViewFiles {
 		t.Errorf("Tab from help: help=%v view=%v", h.m.help, h.m.ViewName())
 	}
-	// ? inside help closes it.
-	h.rune('?')
-	h.rune('?')
+	// F1 toggles help closed too.
+	h.special(tea.KeyF1)
+	h.special(tea.KeyF1)
 	if h.m.help {
-		t.Error("? should close help")
+		t.Error("F1 should close help")
 	}
-	// Number keys switch view while help is open.
-	h.rune('?')
-	h.rune('1')
-	if h.m.help || h.m.ViewName() != ViewApps {
-		t.Errorf("1 from help: help=%v view=%v", h.m.help, h.m.ViewName())
+	// Ctrl+C quits even from help.
+	h.special(tea.KeyF1)
+	h.special(tea.KeyCtrlC)
+	if !h.m.quitCalled {
+		t.Error("Ctrl+C in help should quit")
 	}
 }
 
@@ -811,7 +891,7 @@ func TestEditExtraFlow(t *testing.T) {
 	os.WriteFile(conf, []byte("# run selector\ngodot=--editor\n"), 0o644)
 	h.m.loadRules()
 	h.selectApp("Visual Studio Code")
-	h.rune('e')
+	h.special(tea.KeyCtrlE)
 	if len(h.execCalls) != 1 {
 		t.Fatalf("editor exec calls = %d", len(h.execCalls))
 	}
@@ -836,7 +916,7 @@ func TestEditExtraFlow(t *testing.T) {
 		t.Errorf("edit toast = %+v", h.m.toast)
 	}
 	// Editing again does not append a duplicate line.
-	h.rune('e')
+	h.special(tea.KeyCtrlE)
 	data, _ = os.ReadFile(conf)
 	if strings.Count(string(data), "code=") != 1 {
 		t.Errorf("duplicate code= line: %q", string(data))
@@ -850,9 +930,9 @@ func TestBookmarkAddAndDeleteWithConfirm(t *testing.T) {
 	os.WriteFile(conf, []byte("# my dirs\n项目|~/code\n"), 0o644)
 	h.m.reloadBookmarks()
 
-	// Files view: b bookmarks the current directory.
-	h.rune('3')
-	h.rune('b')
+	// Files view: Ctrl+B bookmarks the current directory.
+	h.goView(ViewFiles)
+	h.special(tea.KeyCtrlB)
 	data, _ := os.ReadFile(conf)
 	mustContain(t, string(data), "# my dirs")
 	mustContain(t, string(data), "kura|"+h.dir)
@@ -862,8 +942,8 @@ func TestBookmarkAddAndDeleteWithConfirm(t *testing.T) {
 	if h.m.toast == nil || h.m.toast.kind != ToastOK {
 		t.Errorf("bookmark toast = %+v", h.m.toast)
 	}
-	// Pressing b again skips duplicates.
-	h.rune('b')
+	// Pressing Ctrl+B again skips duplicates.
+	h.special(tea.KeyCtrlB)
 	data, _ = os.ReadFile(conf)
 	if strings.Count(string(data), "kura|"+h.dir) != 1 {
 		t.Errorf("duplicate bookmark written: %q", string(data))
@@ -873,7 +953,7 @@ func TestBookmarkAddAndDeleteWithConfirm(t *testing.T) {
 	}
 
 	// Places view: select the kura bookmark and delete with confirmation.
-	h.rune('2')
+	h.goView(ViewPlaces)
 	idx := -1
 	for i, p := range h.m.visiblePlaces() {
 		if p.Path == h.dir {
@@ -885,9 +965,9 @@ func TestBookmarkAddAndDeleteWithConfirm(t *testing.T) {
 	}
 	h.m.cursor[ViewPlaces] = idx
 	h.m.refreshPreview()
-	h.rune('d')
+	h.special(tea.KeyCtrlD)
 	if h.m.confirm == nil {
-		t.Fatal("d should open the confirm modal")
+		t.Fatal("Ctrl+D should open the confirm modal")
 	}
 	// n cancels.
 	h.rune('n')
@@ -897,8 +977,8 @@ func TestBookmarkAddAndDeleteWithConfirm(t *testing.T) {
 	data, _ = os.ReadFile(conf)
 	mustContain(t, string(data), "kura|"+h.dir)
 
-	// y confirms the deletion.
-	h.rune('d')
+	// y confirms the deletion (modal keys stay y/n).
+	h.special(tea.KeyCtrlD)
 	h.rune('y')
 	if h.m.confirm != nil {
 		t.Error("confirm should be cleared")
@@ -915,7 +995,7 @@ func TestBookmarkAddAndDeleteWithConfirm(t *testing.T) {
 	// Esc also cancels the confirmation.
 	h.m.cursor[ViewPlaces] = 0
 	h.m.refreshPreview()
-	h.rune('d')
+	h.special(tea.KeyCtrlD)
 	h.special(tea.KeyEsc)
 	if h.m.confirm != nil {
 		t.Error("Esc should cancel the modal")
@@ -924,7 +1004,7 @@ func TestBookmarkAddAndDeleteWithConfirm(t *testing.T) {
 	// duplicate and does not rewrite the file.
 	h.m.cursor[ViewPlaces] = 0
 	h.m.refreshPreview()
-	h.rune('b')
+	h.special(tea.KeyCtrlB)
 	if h.m.toast == nil || h.m.toast.kind != ToastInfo {
 		t.Errorf("duplicate place bookmark toast = %+v", h.m.toast)
 	}
@@ -932,7 +1012,7 @@ func TestBookmarkAddAndDeleteWithConfirm(t *testing.T) {
 	if strings.Count(string(data), "code|") != 0 {
 		t.Errorf("duplicate path written: %q", string(data))
 	}
-	// A recent place that is not bookmarked yet is added by b.
+	// A recent place that is not bookmarked yet is added by Ctrl+B.
 	h.update(recentLoadedMsg{items: []places.RecentItem{{Path: h.dir, Score: 5}}})
 	all := h.m.visiblePlaces()
 	recentIdx := -1
@@ -946,7 +1026,7 @@ func TestBookmarkAddAndDeleteWithConfirm(t *testing.T) {
 	}
 	h.m.cursor[ViewPlaces] = recentIdx
 	h.m.refreshPreview()
-	h.rune('b')
+	h.special(tea.KeyCtrlB)
 	data, _ = os.ReadFile(conf)
 	mustContain(t, string(data), "kura|"+h.dir)
 	if h.m.toast == nil || h.m.toast.kind != ToastOK {
@@ -958,7 +1038,7 @@ func TestBookmarkAddAndDeleteWithConfirm(t *testing.T) {
 		if p.Group != places.GroupBookmark {
 			h.m.cursor[ViewPlaces] = i
 			h.m.refreshPreview()
-			h.rune('d')
+			h.special(tea.KeyCtrlD)
 			if h.m.confirm != nil {
 				t.Error("non-bookmark must not open confirm")
 			}
@@ -977,7 +1057,7 @@ func TestPlacesEnterRecentAndZoxide(t *testing.T) {
 	os.WriteFile(conf, []byte("项目|"+h.home+"\n"), 0o644)
 	h.m.reloadBookmarks()
 	h.update(recentLoadedMsg{items: []places.RecentItem{{Path: h.dir, Score: 12}}})
-	h.rune('2')
+	h.goView(ViewPlaces)
 	items := h.m.visiblePlaces()
 	if len(items) != 2 || items[0].Path != h.home || items[1].Path != h.dir || items[1].Group != places.GroupRecent {
 		t.Fatalf("places = %+v", items)
@@ -1001,7 +1081,7 @@ func TestPlacesEnterRecentAndZoxide(t *testing.T) {
 		t.Errorf("preview key = %q", h.m.previewKey)
 	}
 	// Place filter state.
-	h.rune('2')
+	h.goView(ViewPlaces)
 	h.clickChipID(t, "placefilter:bookmarks")
 	if h.m.placeFilter != PlaceFilterBookmarks {
 		t.Errorf("place filter = %v", h.m.placeFilter)
@@ -1031,7 +1111,7 @@ func (h *testHarness) clickChipID(t *testing.T, id string) {
 
 func TestFilesNavigationHiddenParentAndRefresh(t *testing.T) {
 	h := newHarness(t)
-	h.rune('3')
+	h.goView(ViewFiles)
 	names := func() []string {
 		var out []string
 		for _, e := range h.m.visibleFiles() {
@@ -1062,18 +1142,17 @@ func TestFilesNavigationHiddenParentAndRefresh(t *testing.T) {
 	if !ok || sel.Name != "internal" {
 		t.Errorf("parent selection = %+v ok=%v", sel, ok)
 	}
-	// h / left also go to the parent.
+	// h is plain query text now; it must not navigate.
 	h.selectFile("internal")
 	h.special(tea.KeyEnter)
-	h.rune('h')
-	if h.m.Dir() != h.dir {
-		t.Errorf("h did not go to parent: %q", h.m.Dir())
+	h.text("h")
+	if h.m.Dir() != filepath.Join(h.dir, "internal") || h.m.Query() != "h" {
+		t.Errorf("typing h navigated or failed to filter: dir=%q query=%q", h.m.Dir(), h.m.Query())
 	}
-	h.selectFile("internal")
-	h.special(tea.KeyEnter)
-	h.special(tea.KeyLeft)
+	h.special(tea.KeyEsc)
+	h.special(tea.KeyBackspace)
 	if h.m.Dir() != h.dir {
-		t.Errorf("left did not go to parent: %q", h.m.Dir())
+		t.Errorf("Backspace did not go to parent: %q", h.m.Dir())
 	}
 	// Parent row via Enter.
 	h.selectFile("..")
@@ -1084,8 +1163,8 @@ func TestFilesNavigationHiddenParentAndRefresh(t *testing.T) {
 	// Back to work.
 	h.m.dir = h.dir
 	h.m.reloadFiles(false)
-	// '.' toggles hidden files.
-	h.rune('.')
+	// F2 toggles hidden files; '.' is query text.
+	h.special(tea.KeyF2)
 	found := false
 	for _, n := range names() {
 		if n == ".env" || n == ".git" {
@@ -1095,15 +1174,15 @@ func TestFilesNavigationHiddenParentAndRefresh(t *testing.T) {
 	if !found {
 		t.Errorf("hidden files not shown: %v", names())
 	}
-	h.rune('.')
+	h.special(tea.KeyF2)
 	for _, n := range names() {
 		if n == ".env" || n == ".git" {
 			t.Errorf("hidden files still shown: %v", names())
 		}
 	}
-	// r refresh picks up new files.
+	// Ctrl+R refresh picks up new files.
 	os.WriteFile(filepath.Join(h.dir, "new.txt"), []byte("x"), 0o644)
-	h.rune('r')
+	h.special(tea.KeyCtrlR)
 	seen := false
 	for _, n := range names() {
 		if n == "new.txt" {
@@ -1113,24 +1192,29 @@ func TestFilesNavigationHiddenParentAndRefresh(t *testing.T) {
 	if !seen {
 		t.Errorf("refresh did not pick up new.txt: %v", names())
 	}
-	// The filter applies to file names and keeps the parent row.
-	h.rune('/')
+	// The filter applies to file names and keeps the parent row; a non-empty
+	// query selects the first real match (not the parent row) so Enter opens it.
 	h.text("main")
-	h.special(tea.KeyEnter)
 	if got := names(); strings.Join(got, ",") != "..,main.go" {
 		t.Errorf("filtered files = %v", got)
+	}
+	if sel, ok := h.m.selectedEntry(); !ok || sel.Name != "main.go" {
+		t.Errorf("filter should select first match, got %+v ok=%v", sel, ok)
 	}
 	// Esc clears.
 	h.special(tea.KeyEsc)
 	if h.m.Query() != "" {
 		t.Errorf("query after Esc = %q", h.m.Query())
 	}
-	// Entering a directory clears the file filter.
-	h.rune('/')
+	// Typing a directory name and pressing Enter enters it and clears the query.
 	h.text("int")
+	if sel, ok := h.m.selectedEntry(); !ok || sel.Name != "internal" {
+		t.Errorf("filter int selection = %+v ok=%v", sel, ok)
+	}
 	h.special(tea.KeyEnter)
-	h.selectFile("internal")
-	h.special(tea.KeyEnter)
+	if h.m.Dir() != filepath.Join(h.dir, "internal") {
+		t.Errorf("dir after filter+Enter = %q", h.m.Dir())
+	}
 	if h.m.Query() != "" {
 		t.Errorf("file query should reset on navigation: %q", h.m.Query())
 	}
@@ -1138,15 +1222,18 @@ func TestFilesNavigationHiddenParentAndRefresh(t *testing.T) {
 
 func TestFilesOpenCopyAndPreviewButtons(t *testing.T) {
 	h := newHarness(t)
-	h.rune('3')
+	h.goView(ViewFiles)
 	h.selectFile("main.go")
-	// y copies the WSL path via clip.exe (Input).
-	cmd := h.rune('y')
-	msg := h.run(cmd)
-	h.update(msg)
+	wslPath := filepath.Join(h.dir, "main.go")
+	wantWin := `\\wsl.localhost\Ubuntu-24.04` + strings.ReplaceAll(wslPath, "/", `\`)
+
+	// Ctrl+Shift+Y copies the WSL path via clip.exe (CSI-u sequence; most
+	// terminals collapse this chord to Ctrl+Y, see README).
+	cmd := h.ctrlShiftY()
+	h.update(h.run(cmd))
 	clips := 0
 	for _, c := range h.fake.Calls {
-		if c.Name == "/fake/clip.exe" && c.In == filepath.Join(h.dir, "main.go") {
+		if c.Name == "/fake/clip.exe" && c.In == wslPath {
 			clips++
 		}
 	}
@@ -1156,10 +1243,11 @@ func TestFilesOpenCopyAndPreviewButtons(t *testing.T) {
 	if h.m.toast == nil || h.m.toast.text != "已复制 WSL 路径到剪贴板" {
 		t.Errorf("WSL copy toast = %+v", h.m.toast)
 	}
-	// Y copies the Windows path (converted via fake wslpath).
-	cmd = h.rune('Y')
+
+	// Ctrl+Y copies the Windows path (converted via fake wslpath).
+	h.fake.Calls = nil
+	cmd = h.special(tea.KeyCtrlY)
 	h.update(h.run(cmd))
-	wantWin := `\\wsl.localhost\Ubuntu-24.04` + strings.ReplaceAll(filepath.Join(h.dir, "main.go"), "/", `\`)
 	foundWin := false
 	for _, c := range h.fake.Calls {
 		if c.Name == "/fake/clip.exe" && c.In == wantWin {
@@ -1172,9 +1260,22 @@ func TestFilesOpenCopyAndPreviewButtons(t *testing.T) {
 	if h.m.toast == nil || h.m.toast.text != "已复制 Windows 路径到剪贴板" {
 		t.Errorf("Windows copy toast = %+v", h.m.toast)
 	}
-	// w opens the file with the Windows default program.
+
+	// Typing y / Y / w / . must only edit the query (no clipboard/open).
 	h.fake.Calls = nil
-	cmd = h.rune('w')
+	h.text("yYw.")
+	if h.m.Query() != "yYw." || len(h.fake.Calls) != 0 || h.m.showHidden {
+		t.Fatalf("printable keys triggered actions: query=%q calls=%+v hidden=%v", h.m.Query(), h.fake.Calls, h.m.showHidden)
+	}
+	h.special(tea.KeyEsc)
+	if h.m.Query() != "" {
+		t.Fatalf("Esc did not clear query: %q", h.m.Query())
+	}
+	h.selectFile("main.go")
+
+	// Ctrl+W opens the file with the Windows default program.
+	h.fake.Calls = nil
+	cmd = h.special(tea.KeyCtrlW)
 	h.update(h.run(cmd))
 	foundOpen := false
 	for _, c := range h.fake.Calls {
@@ -1188,15 +1289,15 @@ func TestFilesOpenCopyAndPreviewButtons(t *testing.T) {
 	if h.m.toast == nil || h.m.toast.kind != ToastOK {
 		t.Errorf("open toast = %+v", h.m.toast)
 	}
-	// w on a directory is refused with an info toast.
+	// Ctrl+W on a directory is refused with an info toast.
 	h.fake.Calls = nil
 	h.selectFile("internal")
-	h.rune('w')
+	h.special(tea.KeyCtrlW)
 	if len(h.fake.Calls) != 0 {
-		t.Errorf("w on directory should not open anything: %+v", h.fake.Calls)
+		t.Errorf("Ctrl+W on directory should not open anything: %+v", h.fake.Calls)
 	}
 	if h.m.toast == nil || h.m.toast.kind != ToastInfo {
-		t.Errorf("w dir toast = %+v", h.m.toast)
+		t.Errorf("dir open toast = %+v", h.m.toast)
 	}
 
 	// Preview action buttons trigger the same actions as their shortcuts.
@@ -1208,7 +1309,7 @@ func TestFilesOpenCopyAndPreviewButtons(t *testing.T) {
 	for _, hit := range f.HitsOfKind(HitButton) {
 		buttons[hit.ID] = hit
 	}
-	for _, id := range []string{"file:explorer", "file:openwin", "file:copy"} {
+	for _, id := range []string{"file:explorer", "file:openwin", "file:copy", "file:copywsl"} {
 		if _, ok := buttons[id]; !ok {
 			t.Fatalf("missing preview button %q in %+v", id, f.HitsOfKind(HitButton))
 		}
@@ -1240,7 +1341,7 @@ func TestFilesOpenCopyAndPreviewButtons(t *testing.T) {
 	if !startCalled {
 		t.Errorf("Windows open button calls = %+v", h.fake.Calls)
 	}
-	// Click 复制路径 (copies Windows path).
+	// Click 复制 Win 路径 (copies Windows path).
 	h.fake.Calls = nil
 	hit = buttons["file:copy"]
 	cmd = h.click(hit.Rect.X+1, hit.Rect.Y)
@@ -1254,11 +1355,25 @@ func TestFilesOpenCopyAndPreviewButtons(t *testing.T) {
 	if !foundClip {
 		t.Errorf("copy button clip calls = %+v", h.fake.Calls)
 	}
+	// Click 复制 WSL 路径 (copies WSL path; works in every terminal).
+	h.fake.Calls = nil
+	hit = buttons["file:copywsl"]
+	cmd = h.click(hit.Rect.X+1, hit.Rect.Y)
+	h.update(h.run(cmd))
+	foundClip = false
+	for _, c := range h.fake.Calls {
+		if c.Name == "/fake/clip.exe" && c.In == wslPath {
+			foundClip = true
+		}
+	}
+	if !foundClip {
+		t.Errorf("copy WSL button clip calls = %+v", h.fake.Calls)
+	}
 }
 
 func TestExplorerAliasesAndArgs(t *testing.T) {
 	h := newHarness(t)
-	h.rune('3')
+	h.goView(ViewFiles)
 	h.selectFile("main.go")
 	// Alt+Enter is the reliable Ctrl+Enter alias.
 	cmd := h.key(tea.KeyMsg{Type: tea.KeyEnter, Alt: true})
@@ -1321,7 +1436,7 @@ func TestExplorerAliasesAndArgs(t *testing.T) {
 	}
 	// App view: Linux app opens its source directory; Windows app selects the lnk.
 	h.setApps()
-	h.rune('1')
+	h.goView(ViewApps)
 	h.selectApp("Visual Studio Code")
 	h.fake.Calls = nil
 	cmd = h.key(tea.KeyMsg{Type: tea.KeyEnter, Alt: true})
@@ -1358,7 +1473,7 @@ func (c csiString) String() string { return string(c) }
 
 func TestZoxideRecentAndPlaceFiltersKeys(t *testing.T) {
 	h := newHarness(t)
-	h.rune('2')
+	h.goView(ViewPlaces)
 	h.update(recentLoadedMsg{items: []places.RecentItem{
 		{Path: h.dir, Score: 9},
 		{Path: h.home, Score: 3},
@@ -1389,7 +1504,7 @@ func TestZoxideRecentAndPlaceFiltersKeys(t *testing.T) {
 	// Refreshing Places reloads dirs.conf.
 	os.MkdirAll(filepath.Dir(h.paths.DirSelectorConf), 0o755)
 	os.WriteFile(h.paths.DirSelectorConf, []byte("项目|"+h.home+"\n"), 0o644)
-	h.rune('r')
+	h.special(tea.KeyCtrlR)
 	if len(h.m.bookmarks) != 1 {
 		t.Errorf("bookmarks after refresh = %+v", h.m.bookmarks)
 	}
@@ -1465,8 +1580,8 @@ func TestAppFilterChipClicks(t *testing.T) {
 		t.Errorf("filter toggle = %v", h.m.appFilter)
 	}
 	// Refresh key on Files view reports a toast.
-	h.rune('3')
-	h.rune('r')
+	h.goView(ViewFiles)
+	h.special(tea.KeyCtrlR)
 	if h.m.toast == nil || h.m.toast.kind != ToastOK {
 		t.Errorf("files refresh toast = %+v", h.m.toast)
 	}
@@ -1475,8 +1590,8 @@ func TestAppFilterChipClicks(t *testing.T) {
 func TestPreviewBodyRenderingTextAndBinary(t *testing.T) {
 	h := newHarness(t)
 	os.WriteFile(filepath.Join(h.dir, "blob.bin"), []byte{0, 1, 2, 3}, 0o644)
-	h.rune('3')
-	h.rune('r')
+	h.goView(ViewFiles)
+	h.special(tea.KeyCtrlR)
 	h.selectFile("main.go")
 	h.settlePreview()
 	out := h.view()

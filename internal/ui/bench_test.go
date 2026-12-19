@@ -110,7 +110,7 @@ func benchPlacesModel(b *testing.B, n int) *Model {
 	h.m.reloadBookmarks()
 	h.m.Update(recentLoadedMsg{items: []places.RecentItem{{Path: h.dir, Score: 3}}})
 	h.m.SetSize(118, 32)
-	h.rune('2')
+	h.goView(ViewPlaces)
 	return h.m
 }
 
@@ -129,8 +129,8 @@ func BenchmarkViewApps1000(b *testing.B) {
 // frame render on a 1000-item app list.
 func BenchmarkCursorMoveApps1000(b *testing.B) {
 	m := benchAppsModel(b, 1000)
-	j := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}}
-	g := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}}
+	j := tea.KeyMsg{Type: tea.KeyDown}
+	g := tea.KeyMsg{Type: tea.KeyHome}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -146,9 +146,10 @@ func BenchmarkCursorMoveApps1000(b *testing.B) {
 // where every move changes the selected file preview.
 func BenchmarkCursorMoveFiles1000(b *testing.B) {
 	m := benchFilesModel(b, 1000)
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
-	j := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}}
-	k := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}}
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	j := tea.KeyMsg{Type: tea.KeyDown}
+	k := tea.KeyMsg{Type: tea.KeyUp}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -164,8 +165,8 @@ func BenchmarkCursorMoveFiles1000(b *testing.B) {
 // list where each move triggers a directory preview.
 func BenchmarkCursorMovePlaces200(b *testing.B) {
 	m := benchPlacesModel(b, 200)
-	j := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}}
-	k := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}}
+	j := tea.KeyMsg{Type: tea.KeyDown}
+	k := tea.KeyMsg{Type: tea.KeyUp}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -181,7 +182,8 @@ func BenchmarkCursorMovePlaces200(b *testing.B) {
 // 1000 entries.
 func BenchmarkViewFiles1000(b *testing.B) {
 	m := benchFilesModel(b, 1000)
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -198,9 +200,10 @@ func BenchmarkCursorMoveFilesSlowPreview(b *testing.B) {
 		time.Sleep(3 * time.Millisecond)
 		return files.PreviewEntry(e)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
-	j := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}}
-	k := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}}
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	j := tea.KeyMsg{Type: tea.KeyDown}
+	k := tea.KeyMsg{Type: tea.KeyUp}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -239,10 +242,10 @@ func BenchmarkCursorMoveFilesSlowFS(b *testing.B) {
 	h.m.dir = dir
 	h.m.reloadFiles(false)
 	h.m.SetSize(118, 32)
-	h.rune('3')
+	h.goView(ViewFiles)
 	h.selectFile("zzz-big.txt")
-	j := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}}
-	k := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}}
+	j := tea.KeyMsg{Type: tea.KeyDown}
+	k := tea.KeyMsg{Type: tea.KeyUp}
 	// Warm up caches and collect setup garbage so the measurement reflects
 	// steady-state cursor moves only.
 	for i := 0; i < 10; i++ {

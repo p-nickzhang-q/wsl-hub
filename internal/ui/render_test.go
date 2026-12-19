@@ -32,10 +32,7 @@ func TestRenderFrameShapeAcrossViewsAndSizes(t *testing.T) {
 			h := newHarness(t)
 			h.setApps()
 			h.m.SetSize(sz[0], sz[1])
-			h.rune('1')
-			for i := 0; i < int(view); i++ {
-				h.special(tea.KeyTab)
-			}
+			h.goView(view)
 			out := h.view()
 			assertFrameShape(t, out, sz[0], sz[1])
 			mustContain(t, out, "wsl-hub")
@@ -61,7 +58,7 @@ func TestRenderHelpAtSizes(t *testing.T) {
 	for _, sz := range [][2]int{{80, 24}, {100, 30}, {120, 36}, {60, 20}} {
 		h := newHarness(t)
 		h.m.SetSize(sz[0], sz[1])
-		h.rune('?')
+		h.special(tea.KeyF1)
 		out := h.view()
 		assertFrameShape(t, out, sz[0], sz[1])
 		mustContain(t, out, "全局")
@@ -75,7 +72,7 @@ func TestRenderHelpAtSizes(t *testing.T) {
 	// One-column fallback for very narrow terminals.
 	h := newHarness(t)
 	h.m.SetSize(50, 24)
-	h.rune('?')
+	h.special(tea.KeyF1)
 	out := h.view()
 	assertFrameShape(t, out, 50, 24)
 	mustContain(t, out, "全局")
@@ -99,7 +96,7 @@ func TestRenderAppsSkeletonWhileScanning(t *testing.T) {
 
 func TestRenderFilesPreviewScrolling(t *testing.T) {
 	h := newHarness(t)
-	h.rune('3')
+	h.goView(ViewFiles)
 	h.selectFile("big.txt")
 	h.settlePreview()
 	out := h.view()
@@ -124,7 +121,7 @@ func TestRenderFilesPreviewScrolling(t *testing.T) {
 
 func TestRenderHeaderTabsShowActiveView(t *testing.T) {
 	h := newHarness(t)
-	h.rune('2')
+	h.goView(ViewPlaces)
 	f := BuildFrame(h.m)
 	active := ""
 	for _, tab := range f.HitsOfKind(HitTab) {
@@ -145,8 +142,8 @@ func TestRenderHeaderTabsShowActiveView(t *testing.T) {
 
 func TestRenderToastAndStatus(t *testing.T) {
 	h := newHarness(t)
-	h.rune('3')
-	h.update(h.run(h.rune('y')))
+	h.goView(ViewFiles)
+	h.update(h.run(h.ctrlShiftY()))
 	out := h.view()
 	mustContain(t, out, "已复制")
 	if h.m.toast == nil {
@@ -176,10 +173,10 @@ func TestRenderTinyAndMinimum(t *testing.T) {
 }
 
 func TestRenderPreviewButtonWrapping(t *testing.T) {
-	// At 100 cols the Files preview buttons wrap onto two rows; both rows are
-	// still hit-testable.
+	// At 100 cols the four Files preview buttons wrap onto multiple rows; all
+	// rows are still hit-testable and stay inside the preview pane.
 	h := newHarness(t)
-	h.rune('3')
+	h.goView(ViewFiles)
 	h.selectFile("main.go")
 	f := BuildFrame(h.m)
 	btns := f.HitsOfKind(HitButton)
@@ -190,10 +187,10 @@ func TestRenderPreviewButtonWrapping(t *testing.T) {
 			t.Errorf("button %q overflows preview: %s vs %s", b.ID, formatRect(b.Rect), formatRect(f.Preview))
 		}
 	}
-	if len(btns) != 3 {
+	if len(btns) != 4 {
 		t.Fatalf("buttons = %+v", btns)
 	}
-	if len(ys) > 2 {
+	if len(ys) > 4 {
 		t.Errorf("buttons used %d rows: %v", len(ys), ys)
 	}
 	// packButtons handles an over-wide single button without panicking.
@@ -215,7 +212,7 @@ func TestRenderCrumbsCollapseOnLongPaths(t *testing.T) {
 	if err := os.MkdirAll(deep, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.rune('3')
+	h.goView(ViewFiles)
 	h.m.dir = deep
 	h.m.reloadFiles(false)
 	h.m.SetSize(80, 24)
@@ -236,7 +233,7 @@ func TestRenderPutsWINTagOnMntPaths(t *testing.T) {
 	// The path bar maps /mnt/<drive> to a Windows path with an amber WIN tag
 	// without touching the filesystem or spawning wslpath.
 	h := newHarness(t)
-	h.rune('3')
+	h.goView(ViewFiles)
 	h.m.dir = "/mnt/c/Users/nick"
 	h.m.dirWin = `C:\Users\nick`
 	g := computeGeometry(100, 28, ViewFiles, false)
