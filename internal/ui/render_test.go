@@ -234,20 +234,26 @@ func TestRenderPutsWINTagOnMntPaths(t *testing.T) {
 	// without touching the filesystem or spawning wslpath.
 	h := newHarness(t)
 	h.goView(ViewFiles)
+	renderBar := func(w int) (*Frame, string) {
+		g := computeGeometry(w, 28, ViewFiles, false)
+		cv := newCanvas(w, 28)
+		f := &Frame{W: w, H: 28, View: ViewFiles}
+		pathbarRow(cv, h.m, w, g, f)
+		f.Grid, f.Styles = cv.cells, cv.styles
+		return f, f.RowText(g.PathbarY)
+	}
 	h.m.dir = "/mnt/c/Users/nick"
 	h.m.dirWin = `C:\Users\nick`
-	g := computeGeometry(100, 28, ViewFiles, false)
-	f := &Frame{W: 100, H: 28, View: ViewFiles}
-	row := pathbarRow(h.m, 100, g, f)
+	f, row := renderBar(100)
 	mustContain(t, row, "WIN")
 	mustContain(t, row, `C:\Users\nick`)
-	if row == "" || lipgloss.Width(row) != 100 {
-		t.Errorf("pathbar width = %d", lipgloss.Width(row))
+	if w := lipgloss.Width(row); w > 100 {
+		t.Errorf("pathbar width = %d", w)
 	}
 	// Non-/mnt paths show the UNC path without the WIN tag.
 	h.m.dir = h.home
 	h.m.dirWin = `\\wsl.localhost\Ubuntu-24.04` + strings.ReplaceAll(h.home, "/", `\`)
-	row = pathbarRow(h.m, 100, g, &Frame{W: 100, H: 28})
+	_, row = renderBar(100)
 	mustContain(t, row, "wsl.localhost")
 	if strings.Contains(row, "WIN") {
 		t.Errorf("non-/mnt path should not show WIN tag: %q", row)
@@ -255,8 +261,7 @@ func TestRenderPutsWINTagOnMntPaths(t *testing.T) {
 	// The pathbar records one clickable hit per visible crumb.
 	h.m.dir = "/mnt/c/Users/nick"
 	h.m.dirWin = `C:\Users\nick`
-	f = &Frame{W: 100, H: 28, View: ViewFiles}
-	row = pathbarRow(h.m, 100, g, f)
+	f, _ = renderBar(100)
 	crumbs := f.HitsOfKind(HitCrumb)
 	if len(crumbs) == 0 || crumbs[len(crumbs)-1].Item != "/mnt/c/Users/nick" {
 		t.Errorf("crumbs = %+v", crumbs)

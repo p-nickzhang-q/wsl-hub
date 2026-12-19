@@ -697,8 +697,10 @@ func TestHelpOverlayKeys(t *testing.T) {
 	}
 	f := BuildFrame(h.m)
 	for _, hit := range f.Hits {
-		if hit.Kind != HitTab {
-			t.Errorf("help frame should only expose tab hits, got %+v", hit)
+		// Help overlay owns the screen: only header tabs, its close hint and
+		// the help footer hints (Hint) are clickable.
+		if hit.Kind != HitTab && hit.Kind != HitHint {
+			t.Errorf("help frame exposed unexpected hit %+v", hit)
 		}
 	}
 	out := h.view()

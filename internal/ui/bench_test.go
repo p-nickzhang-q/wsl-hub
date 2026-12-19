@@ -265,3 +265,27 @@ func BenchmarkCursorMoveFilesSlowFS(b *testing.B) {
 }
 
 var _ = files.MaxDirTop
+
+// BenchmarkHoverMotionNoChange measures a flood of motion events over the
+// same hover target: Update only compares the hover target and View reuses
+// the cached frame string, so no repaint or allocation is needed.
+func BenchmarkHoverMotionNoChange(b *testing.B) {
+	m := benchAppsModel(b, 1000)
+	_ = m.View()
+	f := m.frame
+	if f == nil || len(f.HitsOfKind(HitRow)) == 0 {
+		b.Fatal("no frame/row")
+	}
+	row := f.HitsOfKind(HitRow)[0]
+	x, y := row.Rect.X+5, row.Rect.Y
+	msg := tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionMotion, Button: tea.MouseButtonNone}
+	m.Update(msg)
+	_ = m.View()
+	msg2 := msg
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		m.Update(msg2)
+		_ = m.View()
+	}
+}

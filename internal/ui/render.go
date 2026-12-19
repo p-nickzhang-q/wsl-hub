@@ -16,16 +16,23 @@ import (
 )
 
 // View implements tea.Model. It renders the current state and stores the
-// frame (with hit rectangles) for the next mouse event.
+// frame (with hit rectangles and the plain cell grid) for the next mouse
+// event. Motion events that only repeat the current hover target reuse the
+// cached frame string instead of repainting.
 func (m *Model) View() string {
+	if m.reuseView && m.cachedView != "" {
+		m.reuseView = false
+		return m.cachedView
+	}
 	s, f := renderScreen(m, m.width, m.height, m.now())
 	m.frame = f
+	m.cachedView = s
 	return s
 }
 
 // BuildFrame renders the current model state off-screen and returns its
-// layout frame, including all hit rectangles. Tests use it together with
-// MouseMsg to exercise hit testing.
+// layout frame, including all hit rectangles and the cell grid. Tests use it
+// together with MouseMsg to exercise hit testing, hover and drag-select.
 func BuildFrame(m *Model) *Frame {
 	_, f := renderScreen(m, m.width, m.height, m.now())
 	return f
@@ -39,6 +46,7 @@ func renderScreen(m *Model, w, h int, now time.Time) (string, *Frame) {
 		h = 24
 	}
 	g := computeGeometry(w, h, m.view, m.help)
+	cv := newCanvas(w, h)
 	f := &Frame{
 		W:           w,
 		H:           h,
@@ -49,50 +57,70 @@ func renderScreen(m *Model, w, h int, now time.Time) (string, *Frame) {
 		ShowPreview: g.ShowPreview,
 	}
 	if g.Tiny {
-		return renderTiny(m, w, h), f
+		renderTiny(cv, m, w, h)
+		f.Grid, f.Styles = cv.cells, cv.styles
+		return cv.render(), f
 	}
 	f.List = Rect{X: 0, Y: g.MainY, W: g.ListW, H: g.MainH}
 	if g.ShowPreview {
 		f.Preview = Rect{X: g.PreviewX, Y: g.MainY, W: g.PreviewW, H: g.MainH}
 	}
-	rows := make([]string, 0, h)
-	rows = append(rows, headerRow(m, w, f, now))
+	headerRow(cv, m, w, f, now)
 	if m.help {
-		rows = append(rows, helpRows(m, g, f, now)...)
-		rows = append(rows, footerRow(m, g, f))
-		return strings.Join(rows, "\n"), f
+		helpRows(cv, m, g, f, now)
+		footerRow(cv, m, g, f)
+	} else {
+		if g.PathbarY >= 0 {
+			pathbarRow(cv, m, w, g, f)
+		}
+		filterRow(cv, m, w, g, f, now)
+		mainRows(cv, m, g, f, now)
+		statusRow(cv, m, w, g, f, now)
+		footerRow(cv, m, g, f)
 	}
-	if g.PathbarY >= 0 {
-		rows = append(rows, pathbarRow(m, w, g, f))
+
+	if m.confirm != nil {
+		// The confirm modal owns the screen: only its own buttons stay
+		// clickable; underlying tabs/hints/scrollbars are inert.
+		kept := f.Hits[:0]
+		for _, hit := range f.Hits {
+			if hit.Kind == HitButton && strings.HasPrefix(hit.ID, "confirm:") {
+				kept = append(kept, hit)
+			}
+		}
+		f.Hits = kept
+		f.ListBar = Scrollbar{}
+		f.PreviewBar = Scrollbar{}
+	} else if m.menu != nil && !m.help {
+		renderMenuOverlay(cv, m, f)
 	}
-	rows = append(rows, filterRow(m, w, g, f, now))
-	rows = append(rows, mainRows(m, g, f, now)...)
-	rows = append(rows, statusRow(m, w, g, f, now))
-	rows = append(rows, footerRow(m, g, f))
-	return strings.Join(rows, "\n"), f
+
+	// Drag-selection highlight is painted on the cell grid (covers list,
+	// preview, header, help and menu text alike).
+	if m.selActive {
+		sel := makeSelRange(w, h, m.selAnchor, m.selFocus)
+		cv.applySelection(sel)
+		f.Sel = sel
+	}
+	f.Grid, f.Styles = cv.cells, cv.styles
+	return cv.render(), f
 }
 
-func renderTiny(m *Model, w, h int) string {
+func renderTiny(cv *canvas, m *Model, w, h int) {
 	lines := []string{
 		"◆ wsl-hub",
 		"终端窗口太小",
 		fmt.Sprintf("当前 %d×%d · 至少 60×16", w, h),
 		"Ctrl+C 退出 · F1 帮助",
 	}
-	for len(lines) < h {
-		lines = append(lines, "")
-	}
-	if len(lines) > h {
-		lines = lines[:h]
-	}
 	bg := st(Colors.Text, Colors.Bg)
-	for i, l := range lines {
-		lb := newLine(w)
-		lb.add(l, bg)
+	for y := 0; y < h; y++ {
+		lb := newRow(cv, y, w)
+		if y < len(lines) {
+			lb.add(lines[y], bg)
+		}
 		lb.fill(bg)
-		lines[i] = lb.String()
 	}
-	return strings.Join(lines, "\n")
 }
 
 // Header ---------------------------------------------------------------------
@@ -103,8 +131,8 @@ type tabSpec struct {
 	active bool
 }
 
-func headerRow(m *Model, w int, f *Frame, now time.Time) string {
-	lb := newLine(w)
+func headerRow(cv *canvas, m *Model, w int, f *Frame, now time.Time) {
+	lb := newRow(cv, 0, w)
 	bg := st(Colors.Text, Colors.Surface)
 	lb.add(" ◆ ", st(Colors.Cyan, Colors.Surface))
 	lb.add("wsl-hub", stBold(Colors.Text, Colors.Surface))
@@ -117,10 +145,7 @@ func headerRow(m *Model, w int, f *Frame, now time.Time) string {
 	}
 	for _, tb := range tabs {
 		label := " " + tb.label + " "
-		style := st(Colors.Dim, Colors.Surface)
-		if tb.active {
-			style = stBold(Colors.Cyan, Colors.Elev)
-		}
+		style := tabStyle(tb.active, m.hovered(HitTab, tb.id))
 		x := lb.width()
 		lb.add(label, style)
 		used := lb.width() - x
@@ -130,16 +155,25 @@ func headerRow(m *Model, w int, f *Frame, now time.Time) string {
 		lb.add(" ", bg)
 	}
 	right := m.opts.Distro
+	rightClickable := false
 	if m.help {
 		right = "Esc 关闭帮助"
+		rightClickable = true
 	}
 	rw := swidth(right)
 	if rw > 0 && lb.width()+rw+2 <= w {
 		lb.padTo(w-rw-1, bg)
-		lb.add(right, st(Colors.Dim, Colors.Surface))
+		x := lb.width()
+		style := st(Colors.Dim, Colors.Surface)
+		if rightClickable {
+			if m.hovered(HitHint, "hint:close-help") {
+				style = stBold(Colors.Cyan, Colors.Surface)
+			}
+			f.Hits = append(f.Hits, Hit{Kind: HitHint, ID: "hint:close-help", Action: "close-help", Rect: Rect{X: x, Y: 0, W: rw, H: 1}})
+		}
+		lb.add(right, style)
 	}
 	lb.fill(bg)
-	return lb.String()
 }
 
 // Filter row -----------------------------------------------------------------
@@ -150,8 +184,8 @@ type chipSpec struct {
 	active bool
 }
 
-func filterRow(m *Model, w int, g geometry, f *Frame, now time.Time) string {
-	lb := newLine(w)
+func filterRow(cv *canvas, m *Model, w int, g geometry, f *Frame, now time.Time) {
+	lb := newRow(cv, g.FilterY, w)
 	bg := st(Colors.Text, Colors.Bg)
 	lb.add(" ", bg)
 	lb.add("⌕", st(Colors.Cyan, Colors.Bg))
@@ -215,7 +249,7 @@ func filterRow(m *Model, w int, g geometry, f *Frame, now time.Time) string {
 			lb.add(info, st(Colors.Dim, Colors.Bg))
 		}
 		lb.fill(bg)
-		return lb.String()
+		return
 	}
 	if chipsX > lb.width() {
 		lb.padTo(chipsX, bg)
@@ -224,10 +258,7 @@ func filterRow(m *Model, w int, g geometry, f *Frame, now time.Time) string {
 		if i > 0 {
 			lb.add("  ", st(Colors.Dim, Colors.Bg))
 		}
-		style := st(Colors.Dim, Colors.Bg)
-		if c.active {
-			style = stBold(Colors.Cyan, Colors.Bg)
-		}
+		style := chipStyle(c.active, m.hovered(HitChip, c.id))
 		x := lb.width()
 		lb.add(c.label, style)
 		used := lb.width() - x
@@ -236,7 +267,6 @@ func filterRow(m *Model, w int, g geometry, f *Frame, now time.Time) string {
 		}
 	}
 	lb.fill(bg)
-	return lb.String()
 }
 
 // Path bar (Files view) ------------------------------------------------------
@@ -290,8 +320,8 @@ func crumbsWidth(crumbs []crumbSpec) int {
 	return w
 }
 
-func pathbarRow(m *Model, w int, g geometry, f *Frame) string {
-	lb := newLine(w)
+func pathbarRow(cv *canvas, m *Model, w int, g geometry, f *Frame) {
+	lb := newRow(cv, g.PathbarY, w)
 	bg := st(Colors.Text, Colors.Bg)
 	lb.add(" ", bg)
 
@@ -337,10 +367,8 @@ func pathbarRow(m *Model, w int, g geometry, f *Frame) string {
 		if i > 0 {
 			lb.add(" / ", st(Colors.Dim, Colors.Bg))
 		}
-		style := st(Colors.Muted, Colors.Bg)
-		if i == len(crumbs)-1 {
-			style = stBold(Colors.Text, Colors.Bg)
-		}
+		current := i == len(crumbs)-1
+		style := crumbStyle(current, m.hovered(HitCrumb, c.path))
 		x := lb.width()
 		lb.add(c.label, style)
 		used := lb.width() - x
@@ -364,13 +392,12 @@ func pathbarRow(m *Model, w int, g geometry, f *Frame) string {
 		}
 	}
 	lb.fill(bg)
-	return lb.String()
 }
 
 // Status row -----------------------------------------------------------------
 
-func statusRow(m *Model, w int, g geometry, f *Frame, now time.Time) string {
-	lb := newLine(w)
+func statusRow(cv *canvas, m *Model, w int, g geometry, f *Frame, now time.Time) {
+	lb := newRow(cv, g.StatusY, w)
 	bg := st(Colors.Muted, Colors.Bg)
 	text := ""
 	style := bg
@@ -408,62 +435,65 @@ func statusRow(m *Model, w int, g geometry, f *Frame, now time.Time) string {
 	lb.add(" ", bg)
 	lb.add(text, style)
 	lb.fill(bg)
-	return lb.String()
 }
 
 // Footer ---------------------------------------------------------------------
 
-type hintPair struct{ key, label string }
+type hintPair struct {
+	key   string
+	label string
+	act   string // action id for runHint; empty = informational only
+}
 
 func footerHints(m *Model) []hintPair {
 	if m.help {
 		return []hintPair{
-			{"Esc/F1", "关闭帮助"},
-			{"Tab", "切换视图"},
-			{"Ctrl+C", "退出"},
+			{"Esc/F1", "关闭帮助", "close-help"},
+			{"Tab", "切换视图", "tab"},
+			{"Ctrl+C", "退出", "quit"},
 		}
 	}
 	switch m.view {
 	case ViewApps:
 		return []hintPair{
-			{"输入", "筛选"},
-			{"Enter", "启动"},
-			{"Ctrl+Enter", "资源管理器"},
-			{"Ctrl+E", "参数"},
-			{"F1", "帮助"},
-			{"Ctrl+X", "exe"},
-			{"Ctrl+R", "刷新"},
-			{"Esc", "清空/退出"},
+			{"输入", "筛选", ""},
+			{"Enter", "启动", "default"},
+			{"Ctrl+Enter", "资源管理器", "explorer"},
+			{"Ctrl+E", "参数", "edit"},
+			{"F1", "帮助", "help"},
+			{"Ctrl+X", "exe", "exe"},
+			{"Ctrl+R", "刷新", "refresh"},
+			{"Esc", "清空/退出", "esc"},
 		}
 	case ViewPlaces:
 		return []hintPair{
-			{"输入", "筛选"},
-			{"Enter", "进入"},
-			{"Ctrl+Enter", "资源管理器"},
-			{"Ctrl+B", "收藏"},
-			{"Ctrl+D", "删除"},
-			{"F1", "帮助"},
-			{"Ctrl+R", "刷新"},
-			{"Esc", "清空/退出"},
+			{"输入", "筛选", ""},
+			{"Enter", "进入", "default"},
+			{"Ctrl+Enter", "资源管理器", "explorer"},
+			{"Ctrl+B", "收藏", "bookmark"},
+			{"Ctrl+D", "删除", "delete"},
+			{"F1", "帮助", "help"},
+			{"Ctrl+R", "刷新", "refresh"},
+			{"Esc", "清空/退出", "esc"},
 		}
 	default:
 		return []hintPair{
-			{"输入", "筛选"},
-			{"Enter", "进入/打开"},
-			{"Ctrl+W", "Win 打开"},
-			{"Ctrl+Y", "复制 Win"},
-			{"F1", "帮助"},
-			{"Ctrl+Shift+Y", "复制 WSL"},
-			{"Backspace", "上级"},
-			{"F2", "隐藏"},
-			{"Esc", "清空/退出"},
+			{"输入", "筛选", ""},
+			{"Enter", "进入/打开", "default"},
+			{"Ctrl+W", "Win 打开", "openwin"},
+			{"Ctrl+Y", "复制 Win", "copywin"},
+			{"F1", "帮助", "help"},
+			{"Ctrl+Shift+Y", "复制 WSL", "copywsl"},
+			{"Backspace", "上级", "back"},
+			{"F2", "隐藏", "hidden"},
+			{"Esc", "清空/退出", "esc"},
 		}
 	}
 }
 
 func footerPush(m *Model) string {
 	if m.help {
-		return "任意字符输入即筛选；Esc 清空 / 退出；Ctrl+C 立即退出"
+		return "输入即筛选；Esc 清空/退出；拖选复制 · 右键菜单"
 	}
 	switch m.view {
 	case ViewApps:
@@ -475,8 +505,8 @@ func footerPush(m *Model) string {
 	}
 }
 
-func footerRow(m *Model, g geometry, f *Frame) string {
-	lb := newLine(g.W)
+func footerRow(cv *canvas, m *Model, g geometry, f *Frame) {
+	lb := newRow(cv, g.FooterY, g.W)
 	bg := st(Colors.Muted, Colors.Surface)
 	lb.add(" ", bg)
 	for _, hp := range footerHints(m) {
@@ -485,10 +515,31 @@ func footerRow(m *Model, g geometry, f *Frame) string {
 		if lb.width()+need > g.W-1 {
 			break
 		}
-		lb.add(key, kbdStyle())
+		id := "hint:" + hp.act
+		clickable := hp.act != "" && m.confirm == nil
+		hov := clickable && m.hovered(HitHint, id)
+		x := lb.width()
+		if hov {
+			lb.add(key, kbdHoverStyle())
+		} else {
+			lb.add(key, kbdStyle())
+		}
 		lb.add(" ", bg)
-		lb.add(hp.label, hintLabelStyle())
+		if hov {
+			lb.add(hp.label, hintLabelHoverStyle())
+		} else {
+			lb.add(hp.label, hintLabelStyle())
+		}
+		endX := lb.width()
 		lb.add("  ", bg)
+		if clickable && endX > x {
+			f.Hits = append(f.Hits, Hit{
+				Kind:   HitHint,
+				ID:     id,
+				Action: hp.act,
+				Rect:   Rect{X: x, Y: g.FooterY, W: endX - x, H: 1},
+			})
+		}
 	}
 	push := footerPush(m)
 	pw := swidth(push)
@@ -497,7 +548,6 @@ func footerRow(m *Model, g geometry, f *Frame) string {
 		lb.add(push, st(Colors.Dim, Colors.Surface))
 	}
 	lb.fill(bg)
-	return lb.String()
 }
 
 // Main area ------------------------------------------------------------------
@@ -522,13 +572,12 @@ func (m *Model) cursorLine(lines []listLine) int {
 	return 0
 }
 
-func mainRows(m *Model, g geometry, f *Frame, now time.Time) []string {
+func mainRows(cv *canvas, m *Model, g geometry, f *Frame, now time.Time) {
 	if m.confirm != nil {
-		return renderModal(m, g, f)
+		renderModal(cv, m, g, f)
+		return
 	}
 	mainH := g.MainH
-	rows := make([]string, mainH)
-
 	lines := m.buildListLines(m.view)
 	f.ListLines = len(lines)
 	cursorLine := m.cursorLine(lines)
@@ -543,10 +592,17 @@ func mainRows(m *Model, g geometry, f *Frame, now time.Time) []string {
 	f.ListTop = top
 	m.scroll[m.view] = top
 
+	listOverflow := len(lines) > mainH
+	listContentW := g.ListW
+	if listOverflow && listContentW > 1 {
+		listContentW = g.ListW - 1
+	}
+
 	var pane previewPane
 	var bodyStart, bodyH, hintRow, buttonStart int
 	var btnRows [][]btnLayout
 	showHint := false
+	previewOverflow := false
 	if g.ShowPreview {
 		pane = m.buildPreviewPane(g, now)
 		bodyStart = 1 + len(pane.kv)
@@ -581,24 +637,25 @@ func mainRows(m *Model, g geometry, f *Frame, now time.Time) []string {
 		}
 		f.PreviewAt = clampInt(m.previewScroll, 0, f.PreviewMax)
 		f.PreviewBody = Rect{X: g.PreviewX, Y: g.MainY + bodyStart, W: g.PreviewW, H: bodyH}
+		previewOverflow = f.PreviewMax > 0 && bodyH > 0
 	}
 
 	bgStyle := st(Colors.Text, Colors.Bg)
 	surfaceStyle := st(Colors.Text, Colors.Surface)
+	lg := g
+	lg.ListW = listContentW
 	for i := 0; i < mainH; i++ {
-		lb := newLine(g.ListW)
+		lb := newRow(cv, g.MainY+i, listContentW)
 		li := top + i
 		if li >= 0 && li < len(lines) {
-			m.renderListLine(lb, lines[li], i, g, f, mainH, now)
+			m.renderListLine(lb, lines[li], i, lg, f, mainH, now)
 		} else {
 			lb.fill(bgStyle)
 		}
 		if !g.ShowPreview {
-			rows[i] = lb.String()
 			continue
 		}
-		rb := newLine(g.PreviewW)
-		rb.limit = g.PreviewW
+		rb := newSubRow(cv, g.MainY+i, g.PreviewX, g.PreviewW)
 		rb.add(" ", surfaceStyle)
 		switch {
 		case i == 0:
@@ -615,11 +672,15 @@ func mainRows(m *Model, g geometry, f *Frame, now time.Time) []string {
 			rb.add(" ", surfaceStyle)
 			rb.add(kv.value, st(Colors.Muted, Colors.Surface))
 		case bodyH > 0 && i >= bodyStart && i < bodyStart+bodyH:
+			if previewOverflow {
+				rb.limit = g.PreviewX + g.PreviewW - 1
+			}
 			idx := f.PreviewAt + (i - bodyStart)
 			if idx >= 0 && idx < len(pane.body) {
 				pl := pane.body[idx]
 				rb.add(pl.text, pLineStyle(pl.style, Colors.Surface))
 			}
+			rb.limit = g.PreviewX + g.PreviewW
 		case showHint && i == hintRow:
 			rb.add(pane.hint, st(Colors.Dim, Colors.Surface))
 		case len(btnRows) > 0 && i >= buttonStart && i < buttonStart+len(btnRows):
@@ -629,10 +690,7 @@ func mainRows(m *Model, g geometry, f *Frame, now time.Time) []string {
 				if rb.width() < target {
 					rb.padTo(target, surfaceStyle)
 				}
-				style := st(Colors.Text, Colors.Elev)
-				if bl.b.primary {
-					style = stBold(Colors.Amber, Colors.Elev)
-				}
+				style := buttonStyle(bl.b, m.hovered(HitButton, bl.b.id))
 				x := rb.width()
 				rb.add(buttonText(bl.b), style)
 				if rb.width() > x {
@@ -645,10 +703,93 @@ func mainRows(m *Model, g geometry, f *Frame, now time.Time) []string {
 			}
 		}
 		rb.fill(surfaceStyle)
-		sep := st(Colors.Border, Colors.Surface).Render("│")
-		rows[i] = lb.String() + sep + rb.String()
+		if g.ShowPreview && g.SepX >= 0 {
+			cv.writeText(g.SepX, g.MainY+i, "│", st(Colors.Border, Colors.Surface))
+		}
 	}
-	return rows
+
+	// Interactive scrollbars -------------------------------------------------
+	if listOverflow && mainH > 0 {
+		barX := g.ListW - 1
+		if barX < 0 {
+			barX = 0
+		}
+		thumbH := mainH * mainH / len(lines)
+		if thumbH < 1 {
+			thumbH = 1
+		}
+		if thumbH > mainH {
+			thumbH = mainH
+		}
+		thumbOff := 0
+		if maxTop > 0 {
+			thumbOff = top * (mainH - thumbH) / maxTop
+		}
+		thumbY := g.MainY + thumbOff
+		hoverThumb := m.hovered(HitScrollbar, "scroll:list:thumb") || m.dragMode == dragListThumb
+		trackP := st(Colors.Border, Colors.Bg)
+		thumbP := st(Colors.Dim, Colors.Bg)
+		if hoverThumb {
+			thumbP = st(Colors.Cyan, Colors.Bg)
+		}
+		for y := g.MainY; y < g.MainY+mainH; y++ {
+			ch, p := "│", trackP
+			if y >= thumbY && y < thumbY+thumbH {
+				ch, p = "█", thumbP
+			}
+			cv.writeText(barX, y, ch, p)
+		}
+		trackRect := Rect{X: barX, Y: g.MainY, W: 1, H: mainH}
+		thumbRect := Rect{X: barX, Y: thumbY, W: 1, H: thumbH}
+		f.ListBar = Scrollbar{
+			Visible: true, Target: ScrollList, Track: trackRect, Thumb: thumbRect,
+			Top: top, MaxTop: maxTop, Total: len(lines), ViewH: mainH,
+		}
+		f.Hits = append(f.Hits,
+			Hit{Kind: HitScrollbar, ID: "scroll:list:track", Rect: trackRect},
+			Hit{Kind: HitScrollbar, ID: "scroll:list:thumb", Rect: thumbRect},
+		)
+	}
+	if previewOverflow && g.ShowPreview && bodyH > 0 {
+		barX := g.PreviewX + g.PreviewW - 1
+		total := len(pane.body)
+		thumbH := bodyH * bodyH / total
+		if thumbH < 1 {
+			thumbH = 1
+		}
+		if thumbH > bodyH {
+			thumbH = bodyH
+		}
+		thumbOff := 0
+		if f.PreviewMax > 0 {
+			thumbOff = f.PreviewAt * (bodyH - thumbH) / f.PreviewMax
+		}
+		bodyTop := g.MainY + bodyStart
+		thumbY := bodyTop + thumbOff
+		hoverThumb := m.hovered(HitScrollbar, "scroll:preview:thumb") || m.dragMode == dragPreviewThumb
+		trackP := st(Colors.Border, Colors.Surface)
+		thumbP := st(Colors.Dim, Colors.Surface)
+		if hoverThumb {
+			thumbP = st(Colors.Cyan, Colors.Surface)
+		}
+		for y := bodyTop; y < bodyTop+bodyH; y++ {
+			ch, p := "│", trackP
+			if y >= thumbY && y < thumbY+thumbH {
+				ch, p = "█", thumbP
+			}
+			cv.writeText(barX, y, ch, p)
+		}
+		trackRect := Rect{X: barX, Y: bodyTop, W: 1, H: bodyH}
+		thumbRect := Rect{X: barX, Y: thumbY, W: 1, H: thumbH}
+		f.PreviewBar = Scrollbar{
+			Visible: true, Target: ScrollPreview, Track: trackRect, Thumb: thumbRect,
+			Top: f.PreviewAt, MaxTop: f.PreviewMax, Total: total, ViewH: bodyH,
+		}
+		f.Hits = append(f.Hits,
+			Hit{Kind: HitScrollbar, ID: "scroll:preview:track", Rect: trackRect},
+			Hit{Kind: HitScrollbar, ID: "scroll:preview:thumb", Rect: thumbRect},
+		)
+	}
 }
 
 func (m *Model) renderListLine(lb *lineBuilder, ln listLine, screenRow int, g geometry, f *Frame, mainH int, now time.Time) {
@@ -665,10 +806,18 @@ func (m *Model) renderListLine(lb *lineBuilder, ln listLine, screenRow int, g ge
 		lb.fill(bg)
 		return
 	}
+	key := ""
+	if ln.item >= 0 && ln.item < m.itemCount(m.view) {
+		key = m.itemKey(m.view, ln.item)
+	}
 	selected := ln.item == m.cursor[m.view]
+	hovered := !selected && key != "" && m.hovered(HitRow, key)
 	rowBg := Colors.Bg
-	if selected {
+	switch {
+	case selected:
 		rowBg = Colors.Elev
+	case hovered:
+		rowBg = Colors.Surface
 	}
 	style := st(Colors.Text, rowBg)
 	if selected {
@@ -678,6 +827,8 @@ func (m *Model) renderListLine(lb *lineBuilder, ln listLine, screenRow int, g ge
 	muted := st(Colors.Muted, rowBg)
 	if selected {
 		lb.add("▌", st(Colors.Cyan, rowBg))
+	} else if hovered {
+		lb.add("▏", st(Colors.Dim, rowBg))
 	} else {
 		lb.add(" ", st(Colors.Text, rowBg))
 	}
@@ -692,9 +843,10 @@ func (m *Model) renderListLine(lb *lineBuilder, ln listLine, screenRow int, g ge
 		arrow := st(Colors.Dim, rowBg)
 		if selected {
 			arrow = st(Colors.Cyan, rowBg)
+		} else if hovered {
+			arrow = st(Colors.Cyan, rowBg)
 		}
 		lb.add("▸ ", arrow)
-		// badges
 		badgeW := 0
 		for _, b := range a.Badges() {
 			badgeW += swidth(b) + 1
@@ -735,7 +887,7 @@ func (m *Model) renderListLine(lb *lineBuilder, ln listLine, screenRow int, g ge
 		}
 		p := items[ln.item]
 		arrow := st(Colors.Dim, rowBg)
-		if selected {
+		if selected || hovered {
 			arrow = st(Colors.Cyan, rowBg)
 		}
 		lb.add("▸ ", arrow)
@@ -825,11 +977,11 @@ func (m *Model) renderListLine(lb *lineBuilder, ln listLine, screenRow int, g ge
 		}
 	}
 	lb.fill(st(Colors.Text, rowBg))
-	if ln.item >= 0 && ln.item < m.itemCount(m.view) {
+	if key != "" {
 		f.Hits = append(f.Hits, Hit{
 			Kind:  HitRow,
-			ID:    m.itemKey(m.view, ln.item),
-			Item:  m.itemKey(m.view, ln.item),
+			ID:    key,
+			Item:  key,
 			Index: ln.item,
 			Rect:  Rect{X: 0, Y: g.MainY + screenRow, W: g.ListW, H: 1},
 		})
@@ -850,7 +1002,7 @@ func formatPathShort(p, home string) string {
 	return p
 }
 
-func badgeStyleOn(label string, bg lipgloss.Color) lipgloss.Style {
+func badgeStyleOn(label string, bg lipgloss.Color) paint {
 	switch label {
 	case "GUI":
 		return stBold(Colors.Teal, bg)
@@ -969,7 +1121,7 @@ type previewPane struct {
 	buttons []buttonSpec
 }
 
-func pLineStyle(ps pStyle, bg lipgloss.Color) lipgloss.Style {
+func pLineStyle(ps pStyle, bg lipgloss.Color) paint {
 	switch ps {
 	case pDir:
 		return st(Colors.Blue, bg)
@@ -1244,27 +1396,26 @@ func (m *Model) filesPreview(g geometry, now time.Time) previewPane {
 
 // Modal (delete bookmark confirmation) --------------------------------------
 
-func renderModal(m *Model, g geometry, f *Frame) []string {
-	rows := make([]string, g.MainH)
+func renderModal(cv *canvas, m *Model, g geometry, f *Frame) {
 	bg := st(Colors.Text, Colors.Bg)
-	for i := range rows {
-		lb := newLine(g.W)
+	for i := 0; i < g.MainH; i++ {
+		lb := newRow(cv, g.MainY+i, g.W)
 		lb.fill(bg)
-		rows[i] = lb.String()
 	}
 	cs := m.confirm
 	if cs == nil {
-		return rows
+		return
 	}
 	title := " 删除书签"
 	line1 := " 确认删除书签「" + cs.bookmark.Name + "」？"
 	line2 := " " + cs.bookmark.Path
+	yesText := " 删除 y / Enter "
+	noText := " 取消 n / Esc "
 	contentW := swidth(line1)
-	if w := swidth(line2); w > contentW {
-		contentW = w
-	}
-	if w := swidth(title); w > contentW {
-		contentW = w
+	for _, s := range []string{line2, title, yesText + " " + noText} {
+		if w := swidth(s); w > contentW {
+			contentW = w
+		}
 	}
 	if contentW > g.W-4 {
 		contentW = g.W - 4
@@ -1280,47 +1431,52 @@ func renderModal(m *Model, g geometry, f *Frame) []string {
 	if start < 0 {
 		start = 0
 	}
-	elev := st(Colors.Text, Colors.Elev)
-	put := func(row int, text string, style lipgloss.Style) {
+	paintRow := func(row int, text string, style paint) {
+		y := g.MainY + row
 		if row < 0 || row >= g.MainH {
 			return
 		}
-		lb := newLine(g.W)
-		lb.padTo(x, bg)
-		lb.limit = x + contentW
-		lb.add(text, style)
-		lb.limit = g.W
-		lb.fill(bg)
-		rows[row] = lb.String()
+		cv.fillSpaces(x, x+contentW, y, st(Colors.Text, Colors.Elev))
+		cv.writeText(x, y, truncatePlain(text, contentW), style)
 	}
-	put(start, " "+padRight("删除书签", contentW-1), stBold(Colors.Amber, Colors.Elev))
-	put(start+1, line1, elev)
-	put(start+2, line2, st(Colors.Dim, Colors.Elev))
-	// Button row with hit rectangles.
-	if start+3 < g.MainH {
-		lb := newLine(g.W)
-		lb.padTo(x, bg)
-		lb.limit = x + contentW
-		lb.add(" ", elev)
-		bx := lb.width()
-		lb.add(" 删除 y / Enter ", stBold(Colors.Red, Colors.Elev))
-		f.Hits = append(f.Hits, Hit{Kind: HitButton, ID: "confirm:yes", Rect: Rect{X: bx, Y: g.MainY + start + 3, W: lb.width() - bx, H: 1}})
-		lb.add(" ", elev)
-		bx = lb.width()
-		lb.add(" 取消 n / Esc ", st(Colors.Text, Colors.Elev))
-		lb.limit = g.W
-		f.Hits = append(f.Hits, Hit{Kind: HitButton, ID: "confirm:no", Rect: Rect{X: bx, Y: g.MainY + start + 3, W: lb.width() - bx, H: 1}})
-		lb.fill(bg)
-		rows[start+3] = lb.String()
+	paintRow(start, " "+padRight("删除书签", contentW-1), stBold(Colors.Amber, Colors.Elev))
+	paintRow(start+1, line1, st(Colors.Text, Colors.Elev))
+	paintRow(start+2, line2, st(Colors.Dim, Colors.Elev))
+
+	row := start + 3
+	if row < g.MainH {
+		y := g.MainY + row
+		cv.fillSpaces(x, x+contentW, y, st(Colors.Text, Colors.Elev))
+		bx := x
+		remain := contentW
+		writeBtn := func(id, text string, normal, hover paint) {
+			if remain <= 0 {
+				return
+			}
+			t := truncatePlain(text, remain)
+			w := swidth(t)
+			style := normal
+			if m.hovered(HitButton, id) {
+				style = hover
+			}
+			cv.writeText(bx, y, t, style)
+			if id != "" && w > 0 {
+				f.Hits = append(f.Hits, Hit{Kind: HitButton, ID: id, Rect: Rect{X: bx, Y: y, W: w, H: 1}})
+			}
+			bx += w
+			remain -= w
+		}
+		writeBtn("confirm:yes", yesText, stBold(Colors.Red, Colors.Elev), stBold(Colors.Bg, Colors.Red))
+		writeBtn("", " ", st(Colors.Text, Colors.Elev), st(Colors.Text, Colors.Elev))
+		writeBtn("confirm:no", noText, st(Colors.Text, Colors.Elev), stBold(Colors.Bg, Colors.Text))
 	}
-	return rows
 }
 
 // Help overlay ---------------------------------------------------------------
 
 type helpSeg struct {
 	text  string
-	style lipgloss.Style
+	style paint
 }
 
 func helpColumnLines(sections []helpSection, colW int, compact bool) [][]helpSeg {
@@ -1349,7 +1505,7 @@ func helpColumnLines(sections []helpSection, colW int, compact bool) [][]helpSeg
 	return lines
 }
 
-func helpRows(m *Model, g geometry, f *Frame, now time.Time) []string {
+func helpRows(cv *canvas, m *Model, g geometry, f *Frame, now time.Time) {
 	inner := g.W - 2
 	ncols := 1
 	switch {
@@ -1387,15 +1543,12 @@ func helpRows(m *Model, g geometry, f *Frame, now time.Time) []string {
 		}
 	}
 	bg := st(Colors.Text, Colors.Bg)
-	rows := make([]string, 0, g.MainH)
 	for r := 0; r < g.MainH; r++ {
+		lb := newRow(cv, g.MainY+r, g.W)
 		if r >= maxRows && ncols > 1 {
-			lb := newLine(g.W)
 			lb.fill(bg)
-			rows = append(rows, lb.String())
 			continue
 		}
-		lb := newLine(g.W)
 		for ci := 0; ci < ncols; ci++ {
 			colX := 1 + ci*(colW+2)
 			limit := colX + colW
@@ -1414,9 +1567,7 @@ func helpRows(m *Model, g geometry, f *Frame, now time.Time) []string {
 		}
 		lb.limit = g.W
 		lb.fill(bg)
-		rows = append(rows, lb.String())
 	}
-	return rows
 }
 
 // formatAgoShort is a tiny indirection so actions.go doesn't need format.

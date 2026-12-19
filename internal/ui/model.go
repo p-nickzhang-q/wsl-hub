@@ -38,6 +38,7 @@ type Options struct {
 
 	Editor      string
 	NoMouse     bool
+	MouseMotion string // "all" (default) or "cell"
 	CwdFile     string
 	InitialDir  string
 	InitialView View
@@ -100,6 +101,9 @@ func (o *Options) normalize() {
 	}
 	if o.LoadFilePreview == nil {
 		o.LoadFilePreview = files.PreviewEntry
+	}
+	if o.MouseMotion == "" {
+		o.MouseMotion = "all"
 	}
 	if o.PreviewTick == nil {
 		o.PreviewTick = func(gen int) tea.Cmd {
@@ -234,6 +238,29 @@ type Model struct {
 	frame      *Frame
 	finalized  bool
 	quitCalled bool
+
+	// Mouse / hover / selection / context-menu state.
+	hoverKind HitKind
+	hoverID   string
+	mouseX    int
+	mouseY    int
+	mouseIn   bool
+	selActive bool
+	selAnchor cellPos
+	selFocus  cellPos
+	leftDown  bool
+	dragMode  dragMode
+	pressX    int
+	pressY    int
+	pressHit  Hit
+	pressHitV bool
+	dragBar   scrollbarDrag
+	menu      *menuState
+
+	// Motion with an unchanged hover target can reuse the previous View
+	// string instead of repainting the whole frame.
+	reuseView  bool
+	cachedView string
 }
 
 // NewModel builds the model and performs the local (fast) initial reads:
@@ -939,7 +966,11 @@ func batchCmds(cmds ...tea.Cmd) tea.Cmd {
 // timer. The timer only does bookkeeping; the actual preview read happens in
 // a tea.Cmd returned from previewDueMsg.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m.reuseView = false
 	model, cmd := m.update(msg)
+	if !m.reuseView {
+		m.cachedView = ""
+	}
 	if !m.quitCalled {
 		if tick := m.ensurePreviewScheduled(); tick != nil {
 			cmd = batchCmds(cmd, tick)
@@ -1059,6 +1090,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			return m, m.setToast("复制失败："+firstLine(msg.err.Error()), ToastErr)
 		}
+		if msg.okToast != "" {
+			return m, m.setToast(msg.okToast, ToastOK)
+		}
 		label := "WSL"
 		if msg.winPath {
 			label = "Windows"
@@ -1163,6 +1197,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if m.menu != nil {
+		return m.handleMenuKey(msg)
+	}
 	if m.help {
 		return m.handleHelpKey(msg)
 	}
@@ -1182,16 +1219,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyShiftTab:
 		return m, m.switchView(-1)
 	case tea.KeyBackspace:
-		if m.Query() != "" {
-			q := []rune(m.Query())
-			m.queries[m.view] = string(q[:len(q)-1])
-			m.onFilterChanged()
-			return m, nil
-		}
-		if m.view == ViewFiles {
-			return m, m.goParent()
-		}
-		return m, nil
+		return m, m.backspaceAction()
 	case tea.KeyUp, tea.KeyCtrlP:
 		m.moveCursor(-1)
 		return m, nil
@@ -1305,12 +1333,55 @@ func (m *Model) handleHelpKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // handleEsc clears a non-empty query; with an empty query it quits (writing
 // --cwd-file and saving state). Help and confirm modals intercept Esc first.
 func (m *Model) handleEsc() tea.Cmd {
+	if m.leftDown {
+		// Cancel an in-progress drag/press without acting or copying.
+		m.leftDown = false
+		m.dragMode = dragNone
+		m.pressHitV = false
+		m.clearSelection()
+		return nil
+	}
+	if m.selActive {
+		m.clearSelection()
+		return nil
+	}
 	if m.Query() != "" {
 		m.queries[m.view] = ""
 		m.onFilterChanged()
 		return nil
 	}
 	return m.quit()
+}
+
+// backspaceAction implements the Backspace key / footer hint: delete one
+// query rune, or go to the parent directory in Files when the query is empty.
+func (m *Model) backspaceAction() tea.Cmd {
+	if m.Query() != "" {
+		q := []rune(m.Query())
+		m.queries[m.view] = string(q[:len(q)-1])
+		m.onFilterChanged()
+		return nil
+	}
+	if m.view == ViewFiles {
+		return m.goParent()
+	}
+	return nil
+}
+
+// Selection helpers ----------------------------------------------------------
+
+func (m *Model) clearSelection() {
+	m.selActive = false
+}
+
+func (m *Model) hovered(kind HitKind, id string) bool {
+	return m.hoverKind == kind && m.hoverID == id && id != ""
+}
+
+// clearHover resets hover state (used on view changes / overlays opening).
+func (m *Model) clearHover() {
+	m.hoverKind = HitKind("")
+	m.hoverID = ""
 }
 
 // toggleHidden toggles dotfiles in the Files view (F2).
@@ -1401,6 +1472,8 @@ func (m *Model) onViewChanged() {
 func (m *Model) setView(v View) tea.Cmd {
 	m.help = false
 	m.view = v
+	m.clearSelection()
+	m.clearHover()
 	m.clampCursor()
 	m.refreshPreview()
 	return nil
@@ -1414,6 +1487,8 @@ func (m *Model) switchView(delta int) tea.Cmd {
 func (m *Model) openHelp() {
 	m.helpPrev = m.view
 	m.help = true
+	m.clearSelection()
+	m.clearHover()
 }
 
 func (m *Model) closeHelp() {

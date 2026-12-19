@@ -2,10 +2,7 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 	"time"
-
-	"github.com/charmbracelet/lipgloss"
 )
 
 // Rect is a half-open screen rectangle in terminal cells (0-based).
@@ -25,20 +22,24 @@ func (r Rect) Empty() bool { return r.W <= 0 || r.H <= 0 }
 type HitKind string
 
 const (
-	HitTab    HitKind = "tab"
-	HitChip   HitKind = "chip"
-	HitCrumb  HitKind = "crumb"
-	HitRow    HitKind = "row"
-	HitButton HitKind = "button"
+	HitTab       HitKind = "tab"
+	HitChip      HitKind = "chip"
+	HitCrumb     HitKind = "crumb"
+	HitRow       HitKind = "row"
+	HitButton    HitKind = "button"
+	HitHint      HitKind = "hint"
+	HitScrollbar HitKind = "scrollbar"
+	HitMenuItem  HitKind = "menuitem"
 )
 
 // Hit is one clickable region recorded by the shared layout.
 type Hit struct {
-	Kind  HitKind
-	ID    string // tab/chip/button id, crumb path, row item key
-	Item  string // stable identity for double-click detection (rows) or path (crumbs)
-	Index int    // row: index into the filtered item list; crumb: segment index
-	Rect  Rect
+	Kind   HitKind
+	ID     string // tab/chip/button/hint/scrollbar id, crumb path, row item key
+	Item   string // stable identity for double-click detection (rows) or path (crumbs)
+	Action string // hint/menu action id (for HitHint / HitMenuItem)
+	Index  int    // row: index into the filtered item list; crumb segment; menu entry index
+	Rect   Rect
 }
 
 // WheelTarget selects what a mouse wheel event scrolls.
@@ -48,6 +49,27 @@ const (
 	WheelList WheelTarget = iota
 	WheelPreview
 )
+
+// ScrollTarget identifies an interactive scrollbar.
+type ScrollTarget int
+
+const (
+	ScrollList ScrollTarget = iota
+	ScrollPreview
+)
+
+// Scrollbar describes the geometry and proportional mapping of one
+// interactive scrollbar.
+type Scrollbar struct {
+	Visible bool
+	Target  ScrollTarget
+	Track   Rect // full track (1 column wide)
+	Thumb   Rect // current thumb (1 column wide)
+	Top     int  // current top line / scroll offset used to draw
+	MaxTop  int  // maximum top / scroll offset
+	Total   int  // total lines (list) or body lines (preview)
+	ViewH   int  // visible lines
+}
 
 // Frame is the layout description shared by View (rendering) and mouse
 // handling (hit testing). Both are produced by renderScreen.
@@ -67,6 +89,19 @@ type Frame struct {
 	ListLines   int // total list lines
 	ButtonsY    int
 	Hits        []Hit
+
+	// Plain cell grid + paints for this frame (selection, drag mapping, tests).
+	Grid   []Cell
+	Styles []paint
+	Sel    SelRange
+
+	// Scrollbars (visible only when content overflows).
+	ListBar    Scrollbar
+	PreviewBar Scrollbar
+
+	// Context-menu overlay (when open) and its bounding box.
+	MenuOpen bool
+	MenuRect Rect
 }
 
 // HitAt returns the last (topmost) hit containing (x, y), or nil.
@@ -178,23 +213,33 @@ func computeGeometry(w, h int, view View, help bool) geometry {
 	return g
 }
 
-// lineBuilder composes one screen row out of styled segments while tracking
-// the exact cell cursor, so clickable rectangles line up with rendering.
+// lineBuilder paints one screen row into a canvas starting at baseX, while
+// tracking a relative cell cursor so clickable rectangles line up with what
+// is drawn.
 type lineBuilder struct {
-	w     int
-	b     strings.Builder
-	x     int
-	limit int // soft cursor cap; defaults to w
+	cv    *canvas
+	y     int
+	baseX int
+	x     int // absolute cursor
+	w     int // width of this builder region
+	limit int // absolute cursor cap (baseX + w)
 }
 
-func newLine(w int) *lineBuilder { return &lineBuilder{w: w, limit: w} }
+func newRow(cv *canvas, y, w int) *lineBuilder {
+	return &lineBuilder{cv: cv, y: y, w: w, limit: w}
+}
 
-func (l *lineBuilder) width() int { return l.x }
+func newSubRow(cv *canvas, y, baseX, w int) *lineBuilder {
+	return &lineBuilder{cv: cv, y: y, baseX: baseX, x: baseX, w: w, limit: baseX + w}
+}
 
-// add writes text (truncated to the remaining width) with the given style
-// and returns the x position where the text was placed.
-func (l *lineBuilder) add(text string, style lipgloss.Style) int {
-	start := l.x
+// width returns the cursor position relative to baseX.
+func (l *lineBuilder) width() int { return l.x - l.baseX }
+
+// add writes text (truncated to the remaining width) with the given paint
+// and returns the relative x position where the text was placed.
+func (l *lineBuilder) add(text string, style paint) int {
+	start := l.width()
 	if l.x >= l.limit {
 		return start
 	}
@@ -203,27 +248,34 @@ func (l *lineBuilder) add(text string, style lipgloss.Style) int {
 	if text == "" {
 		return start
 	}
-	l.b.WriteString(style.Render(text))
+	l.cv.writeText(l.x, l.y, text, style)
 	l.x += swidth(text)
 	return start
 }
 
-// padTo fills with styled spaces up to absolute x.
-func (l *lineBuilder) padTo(x int, style lipgloss.Style) {
-	if x > l.limit {
-		x = l.limit
+// padTo fills with styled spaces up to relative x.
+func (l *lineBuilder) padTo(x int, style paint) {
+	target := l.baseX + x
+	if target > l.limit {
+		target = l.limit
 	}
-	if x <= l.x {
+	if target <= l.x {
 		return
 	}
-	l.b.WriteString(style.Render(spaces(x - l.x)))
-	l.x = x
+	l.cv.fillSpaces(l.x, target, l.y, style)
+	l.x = target
 }
 
 // fill pads the row to its full width.
-func (l *lineBuilder) fill(style lipgloss.Style) { l.padTo(l.w, style) }
+func (l *lineBuilder) fill(style paint) { l.padTo(l.w, style) }
 
-func (l *lineBuilder) String() string { return l.b.String() }
+// plot overwrites a single cell at relative x (used for scrollbars).
+func (l *lineBuilder) plot(x int, r rune, style paint) {
+	if x < 0 || x >= l.w {
+		return
+	}
+	l.cv.writeText(l.baseX+x, l.y, string(r), style)
+}
 
 // clickInfo stores the previous row click for double-click detection.
 type clickInfo struct {

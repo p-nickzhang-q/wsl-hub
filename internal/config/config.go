@@ -48,6 +48,9 @@ const RuntimeFileName = "config.json"
 type RuntimeConfig struct {
 	// Mouse toggles mouse reporting. nil means the default (true).
 	Mouse *bool `json:"mouse,omitempty"`
+	// MouseMotion selects "all" (hover + drag, default) or "cell" (drag only;
+	// lighter on tmux/slow SSH links).
+	MouseMotion string `json:"mouse_motion,omitempty"`
 }
 
 // MouseEnabled reports whether mouse reporting should be on.

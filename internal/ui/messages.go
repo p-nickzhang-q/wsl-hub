@@ -175,6 +175,7 @@ type clipboardDoneMsg struct {
 	err     error
 	label   string // "WSL" or "Windows"
 	winPath bool
+	okToast string // custom success toast (menu copy / selection copy)
 }
 
 // openDefaultMsg reports opening a file with the Windows default program.

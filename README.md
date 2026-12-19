@@ -6,7 +6,7 @@
 - **目录**：书签（兼容 `ds` 的 `dirs.conf`）+ 最近访问（zoxide / 内置记录）+ Windows 盘符，退出后 shell 自动 `cd`。
 - **文件**：只读文件浏览 + 文本预览，随时把目录 / 文件交给 Windows 资源管理器、Windows 默认程序或剪贴板。
 
-鼠标和键盘都能完成全部动作。设计与视觉规范见 [`docs/design.md`](docs/design.md) 与 [`docs/design-board.html`](docs/design-board.html)（v0.1.1）。
+鼠标和键盘都能完成全部动作；鼠标为 Herdr 风格：悬停高亮、右键上下文菜单、拖拽选择复制、可点/可拖滚动条、底部提示与帮助页签可点。设计与视觉规范见 [`docs/design.md`](docs/design.md) 与 [`docs/design-board.html`](docs/design-board.html)（v0.1.1）。
 
 ```
  ◆ wsl-hub   1 启动台   2 目录   3 文件   ? 帮助                    Ubuntu-24.04 · WSL2
@@ -128,27 +128,44 @@ wh --dir /mnt/d/Android/Projects
 
 多数终端会把 `Ctrl+Shift+Y` 折叠成 `Ctrl+Y`（不传 Shift 信息），此时 `Ctrl+Y` 复制 Windows 路径。支持 kitty CSI-u / xterm `modifyOtherKeys` 的终端会发送独立序列（`CSI 121;6u`、`CSI 27;6;121~`），wsl-hub 识别为复制 WSL 路径。所有终端都可以点击文件预览区的「复制 Win 路径」/「复制 WSL 路径」按钮完成两种复制。
 
-## 鼠标
+## 鼠标（Herdr 风格，鼠标优先）
 
-默认开启 mouse reporting（`tea.WithMouseCellMotion()`）。右键不承担功能（保留 Windows Terminal 的粘贴）。开启 mouse reporting 后要原生拖选文本，请按住 `Shift`（Windows Terminal / GNOME Terminal 惯例）。
+默认开启 mouse reporting（`tea.WithMouseAllMotion()`，同时上报悬停与拖拽）。鼠标可完成全部操作，键盘始终有等价键。
 
 | 动作 | 结果 |
 | --- | --- |
-| 单击列表行 | 选中该行并刷新右侧预览（同 `↑↓` / `Ctrl+P N`） |
-| 双击列表行 | 执行默认动作：启动程序 / 进入目录 / 打开文件（同 `Enter`；同一行 400ms 内两次） |
-| 单击顶部页签 | 切换 `1 启动台` / `2 目录` / `3 文件` / `? 帮助`（页签上的 1/2/3 只是标签，键盘请用 `Tab`） |
+| 悬停 | 行 / 页签 / 筛选徽标 / 面包屑 / 预览按钮 / 底部按键提示 / 滚动条滑块高亮；不改变选中行、不做 I/O；目标不变时直接复用上一帧（`BenchmarkHoverMotionNoChange` ~118 ns / 48 B） |
+| 单击列表行 | 选中并刷新预览（同 `↑↓` / `Ctrl+P N`） |
+| 双击列表行 | 默认动作：启动程序 / 进入目录 / 打开文件（同 `Enter`；同一行 400ms 内） |
+| 单击顶部页签 | 切换 `1 启动台` / `2 目录` / `3 文件` / `? 帮助`（页签上的 1/2/3 只是标签，键盘用 `Tab`） |
 | 单击筛选徽标 | 切换过滤（启动台：全部/Linux/Windows/CLI/GUI + `EXE` 开关；目录：全部/书签/最近/盘符）；点当前激活的回到「全部」 |
 | 单击面包屑（文件视图） | 跳到该级目录 |
-| 单击预览区按钮 | 执行对应动作（启动 / 打开位置 / 编辑参数 / 进入 / 资源管理器 / 收藏 / Windows 打开 / 复制 Win 路径 / 复制 WSL 路径） |
-| 滚轮 | 指针在预览区 → 滚动预览文本；否则滚动列表（每次 3 行） |
-| 右键 | 无动作 |
+| 单击预览区按钮 | 同对应快捷键（启动 / 打开位置 / 编辑参数 / 进入 / 资源管理器 / 收藏 / Windows 打开 / 复制 Win 路径 / 复制 WSL 路径） |
+| 单击底部按键提示 | 执行对应按键动作（`Enter` 启动、`Ctrl+R` 刷新、`F1` 帮助、`F2` 隐藏、`Backspace` 上级、`Esc` 清空/退出…）；帮助层的 `Esc/F1` 关闭帮助（顶栏「Esc 关闭帮助」也可点）、`Tab` 切换视图、`Ctrl+C` 退出均可点 |
+| 左键按住拖拽 | 从任意文本区域（列表、预览、帮助层、右键菜单、顶栏）选区：实时高亮，松开复制到剪贴板（`clip.exe` → `wl-copy` → `xclip`）并 toast `已复制 N 字符`；支持 CJK 双宽字符（选区落在宽字符任意半格都会包含整个字）；移动阈值 2 格，未超过阈值仍按普通单击处理；拖选不会触发所在行/按钮的点击动作；选区在点击别处、`Esc`、切换视图、打开右键菜单时清除 |
+| 右键 | 在指针处打开上下文菜单（自动钳制在终端边界内）；在列表行上右键会先选中该行并清除选区；预览区右键给出当前选中项的动作；页签/顶栏/空白/底栏右键给出全局菜单 |
+| 菜单内操作 | 悬停高亮菜单项；单击执行；滚轮滚动长菜单；键盘 `↑↓` / `j/k` / `Ctrl+P/N` 移动、`Enter` 执行、`Esc` / 点击菜单外 / 再次右键关闭；分隔线与灰显禁用项不可选 |
+| 滚轮 | 指针在预览区 → 滚动预览文本；否则滚动列表（每次 3 行）；菜单打开且在菜单上 → 滚动长菜单 |
+| 滚动条 | 列表或预览内容溢出时在右缘显示（预留 1 列，不遮挡文字）：点击轨道按比例跳转；按住滑块拖动按比例滚动（列表映射到可见首行并选中对应项，预览映射到 `previewScroll`）；滚轮照常可用；滑块悬停高亮 |
+| 右键粘贴冲突 | 若终端把右键映射为粘贴或不转发 SGR 右键事件（如 Windows Terminal 默认设置），用 `Ctrl+Shift+V` / 中键粘贴；`--no-mouse` 关闭捕获后恢复终端原生右键粘贴。开启 mouse reporting 后原生文本选择按住 `Shift`（Windows Terminal / GNOME Terminal 惯例） |
 
-鼠标实现：渲染和鼠标命中共用同一套 layout（`internal/ui/render.go` 的 `renderScreen` 返回带 `Rect` 的 `Frame`，`Update` 用上一帧的 `HitAt` 命中）。布局矩形在 `internal/ui/layout.go` 定义并有单元测试覆盖（命中、双击时间窗、滚轮目标区域）。
+**右键上下文菜单内容**：
 
-关闭鼠标：
+- **启动台行**：启动 (`Enter`)、打开位置 (`Ctrl+Enter`)、编辑额外参数 (`Ctrl+E`)、复制命令、复制名称、显示/隐藏 Windows PATH exe (`Ctrl+X`)、刷新 (`Ctrl+R`)
+- **目录行**：进入 (`Enter`)、资源管理器打开 (`Ctrl+Enter`)、收藏 (`Ctrl+B`)、删除书签 (`Ctrl+D`，非书签行灰显不可点)、复制路径 (`Ctrl+Shift+Y`)、刷新 (`Ctrl+R`)
+- **文件行**：打开/进入 (`Enter`)、资源管理器打开 (`Ctrl+Enter`)、Windows 默认程序打开 (`Ctrl+W`，目录/上级灰显)、复制 WSL 路径 (`Ctrl+Shift+Y`)、复制 Windows 路径 (`Ctrl+Y`)、收藏当前目录 (`Ctrl+B`)、显示/隐藏隐藏文件 (`F2`)、刷新 (`Ctrl+R`)
+- **页签 / 顶栏 / 空白 / 底栏**：启动台 / 目录 / 文件（当前视图灰显）、帮助 (`F1`)、刷新 (`Ctrl+R`)、退出 (`Ctrl+C`)
 
-- 命令行：`wh --no-mouse`
-- 配置文件：`~/.config/wsl-hub/config.json` 写 `{"mouse": false}`
+模态归属：删除确认框、帮助层、右键菜单打开时，只有它们自己的控件可点（底层按钮/页签/列表/提示不会误触发）；确认框仍保留 `y` / `n` / `Enter` / `Esc`。
+
+关闭 / 调整鼠标：
+
+- `wh --no-mouse`：关闭全部鼠标上报，恢复终端原生选择与右键粘贴。
+- `wh --mouse-motion cell` 或 `~/.config/wsl-hub/config.json` 写 `{"mouse_motion": "cell"}`：只在按住拖动时上报（无悬停高亮；适合 tmux / 慢速 SSH）；默认 `"all"`。
+- `~/.config/wsl-hub/config.json` 写 `{"mouse": false}`：等价 `--no-mouse`。
+- tmux 中需 `set -g mouse on`；悬停/拖选/滚动条依赖 SGR 鼠标上报（Windows Terminal、GNOME Terminal 等现代终端支持）。
+
+实现：渲染写入统一的纯单元格 canvas（`internal/ui/canvas.go`）：`Frame.Grid []Cell` + 样式表，CJK 双宽字符用 continuation 单元格表示；选择高亮、右键菜单浮层、滚动条都直接写同一网格，所以“看到什么就能选什么/点什么”。`Frame` 记录命中矩形 `Hits`（行、页签、徽标、面包屑、按钮、底部提示、菜单项、滚动条）以及滚动条的轨道/滑块几何；`Update` 用上一帧做命中测试；悬停目标不变时运动事件复用缓存帧。相关单元测试覆盖：悬停状态与高亮、菜单内容/键盘/鼠标/禁用项/边界钳制/长菜单滚轮、拖选阈值与复制/CJK 映射/帮助与菜单文本、滚动条几何/轨道点击/滑块拖动、底部提示点击、模态归属。
 
 ## 启动行为
 
@@ -170,7 +187,7 @@ wh --dir /mnt/d/Android/Projects
 | --- | --- |
 | `~/.config/run-selector/config.conf` | 兼容 `rs`：`程序=额外参数`，程序名匹配显示名或命令 basename（不区分大小写），`#` 注释。启动时追加到参数末尾，`e` 可直接编辑。 |
 | `~/.config/dir-selector/dirs.conf` | 兼容 `ds`：`名称\|路径`，`#` 注释，支持 `~`、`$HOME`、`${HOME}`。`Ctrl+B` / `Ctrl+D` 在界面内增删并保留注释。 |
-| `~/.config/wsl-hub/config.json` | 可选：`{"mouse": false}` 关闭鼠标（等价 `--no-mouse`）。 |
+| `~/.config/wsl-hub/config.json` | 可选：`{"mouse": false}` 关闭鼠标（等价 `--no-mouse`）；`{"mouse_motion": "cell"}` 仅拖拽上报（默认 `"all"`，含悬停）。 |
 | `~/.cache/wsl-hub/apps.json` | 程序列表缓存（带 schema 版本，当前 v2），24h TTL。有缓存先秒开；过期/缺失/旧版本时在后台扫描（`tea.Cmd`），完成后合并并回写缓存。 |
 | `~/.cache/wsl-hub/usage.json` | 启动次数与最近启动时间（frecency 排序 + 预览显示）。 |
 | `~/.cache/wsl-hub/visits.json` | 内置目录访问记录（补充 zoxide）。 |
@@ -232,9 +249,9 @@ shell/wh.sh               wh 函数 + wslh 别名（--cwd-file → cd）
 
 ## 性能
 
-上下移动（`↑↓` / `Ctrl+P N`、滚轮）不阻塞、不做同步 I/O：派生列表按 revision 缓存（不再每帧排序/过滤），预览在 `tea.Cmd` 中异步加载并去抖 80ms（`previewGen` 代数校验丢弃过期结果，快速连按只加载最终选中项）。1000 条程序列表下 `Update+View` 从 **161 ms** 降到 **1.4 ms**，`/mnt/c` 上文件移动从 **2.38 ms** 降到 **0.81 ms**。详细根因、profile 证据、前后基准数据与回归测试见 [`docs/performance.md`](docs/performance.md)；基准用 `go test -run '^$' -bench . ./internal/ui` 运行。
+上下移动（`↑↓` / `Ctrl+P N`、滚轮）不阻塞、不做同步 I/O：派生列表按 revision 缓存（不再每帧排序/过滤），预览在 `tea.Cmd` 中异步加载并去抖 80ms（`previewGen` 代数校验丢弃过期结果，快速连按只加载最终选中项），渲染写入纯单元格 canvas。1000 条程序列表下 `Update+View` 从 **161 ms** 降到 **0.68 ms**，`/mnt/c` 上文件移动从 **2.38 ms** 降到 **0.52 ms**；悬停到同一目标的鼠标移动直接复用缓存帧（约 **118 ns / 48 B**），不做重绘或 I/O。详细根因、profile 证据、前后基准数据与回归测试见 [`docs/performance.md`](docs/performance.md)；基准用 `go test -run '^$' -bench . ./internal/ui` 运行。
 
 ## 开发说明
 
 - 测试不需要 WSL：`win.Client`、`execx.Runner`、`StartBackground`、`ExecProcess`、时钟都可注入；`internal/apps/integration_test.go` 的真实扫描由 `WH_INTEGRATION=1` 控制。
-- `go test ./...` 覆盖：`.desktop` 解析与字段码、`config.conf` / `dirs.conf` 解析与增删、Windows PATH → `/mnt` 转换、`wslpath` / `\wsl.localhost` 回退、剪贴板工具回退、预览二进制检测与截断、frecency 排序、缓存 TTL、键位 / 筛选 / 页签状态、鼠标命中矩形 / 双击时间窗 / 滚轮目标 / 右键无动作 / 面包屑 / 预览按钮、`--cwd-file` 退出写入、fzf 输入（`idea` 筛出 IntelliJ 不触发编辑器、所有可打印字符进查询）、`Esc` 清空→退出优先级、`Ctrl+E/X/B/D/W/Y/Shift+Y` 快捷键、CLI 启动走 `ExecProcess` 且不退出 TUI、异步去抖预览 / 过期结果丢弃 / View 零 I/O、Windows 列表策展与 `X` 开关（默认隐藏 PATH exe）等。
+- `go test ./...` 覆盖：`.desktop` 解析与字段码、`config.conf` / `dirs.conf` 解析与增删、Windows PATH → `/mnt` 转换、`wslpath` / `\wsl.localhost` 回退、剪贴板工具回退、预览二进制检测与截断、frecency 排序、缓存 TTL、键位 / 筛选 / 页签状态、鼠标命中矩形 / 双击时间窗 / 滚轮目标 / 右键上下文菜单 / 面包屑 / 预览按钮、`--cwd-file` 退出写入、鼠标悬停/右键菜单/拖选复制（CJK）/滚动条/底部提示点击/模态归属、fzf 输入（`idea` 筛出 IntelliJ 不触发编辑器、所有可打印字符进查询）、`Esc` 清空→退出优先级、`Ctrl+E/X/B/D/W/Y/Shift+Y` 快捷键、CLI 启动走 `ExecProcess` 且不退出 TUI、异步去抖预览 / 过期结果丢弃 / View 零 I/O、Windows 列表策展与 `X` 开关（默认隐藏 PATH exe）等。

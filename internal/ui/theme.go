@@ -1,8 +1,9 @@
 package ui
 
 import (
+	"strings"
+
 	"github.com/charmbracelet/lipgloss"
-	"github.com/mattn/go-runewidth"
 )
 
 // Palette is the fixed dark palette from docs/design.md / design-board.html.
@@ -37,32 +38,61 @@ var Colors = Palette{
 	Red:     lipgloss.Color("#f07178"),
 }
 
-// st builds a plain foreground/background style.
-func st(fg, bg lipgloss.Color) lipgloss.Style {
-	return lipgloss.NewStyle().Foreground(fg).Background(bg)
+// paint is a cheap, comparable style descriptor. Cells store an interned
+// paint id in the per-frame canvas, so selection/menu/scrollbar overlays can
+// restyle cells without re-rendering ANSI strings.
+type paint struct {
+	fg   lipgloss.Color
+	bg   lipgloss.Color
+	bold bool
 }
 
-// stBold builds a bold foreground/background style.
-func stBold(fg, bg lipgloss.Color) lipgloss.Style {
-	return st(fg, bg).Bold(true)
+func (p paint) lip() lipgloss.Style {
+	s := lipgloss.NewStyle().Foreground(p.fg).Background(p.bg)
+	if p.bold {
+		s = s.Bold(true)
+	}
+	return s
 }
+
+// SelectionPaint is the highlight style used for drag-selected cells.
+var SelectionPaint = paint{fg: Colors.Bg, bg: Colors.Cyan, bold: true}
+
+// st builds a plain foreground/background paint.
+func st(fg, bg lipgloss.Color) paint { return paint{fg: fg, bg: bg} }
+
+// stBold builds a bold foreground/background paint.
+func stBold(fg, bg lipgloss.Color) paint { return paint{fg: fg, bg: bg, bold: true} }
 
 // swidth returns the terminal cell width of a string (ANSI aware).
 func swidth(s string) int { return lipgloss.Width(s) }
 
 // truncatePlain truncates plain text (no ANSI) to at most w cells, adding an
-// ellipsis when cut.
+// ellipsis when cut. Widths use cellWidth so they match the canvas grid
+// (ambiguous-width glyphs count as one cell, CJK as two).
 func truncatePlain(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	if runewidth.StringWidth(s) <= w {
+	if swidth(s) <= w {
 		return s
 	}
 	if w == 1 {
 		return "…"
 	}
-	return runewidth.Truncate(s, w, "…")
+	var b strings.Builder
+	used := 0
+	limit := w - 1 // reserve the ellipsis cell
+	for _, r := range s {
+		rw := cellWidth(r)
+		if used+rw > limit {
+			break
+		}
+		b.WriteRune(r)
+		used += rw
+	}
+	b.WriteString("…")
+	return b.String()
 }
 
 // padRight pads plain text with spaces to exactly w cells (truncating if
@@ -72,7 +102,7 @@ func padRight(s string, w int) string {
 		return ""
 	}
 	s = truncatePlain(s, w)
-	if diff := w - runewidth.StringWidth(s); diff > 0 {
+	if diff := w - swidth(s); diff > 0 {
 		return s + spaces(diff)
 	}
 	return s
@@ -89,11 +119,65 @@ func spaces(n int) string {
 	return string(b)
 }
 
-// kbdStyle returns the key style used in the footer hints.
-func kbdStyle() lipgloss.Style {
-	return lipgloss.NewStyle().Foreground(Colors.Text).Background(Colors.Elev)
+// kbdStyle returns the key capsule style used in the footer hints.
+func kbdStyle() paint { return st(Colors.Text, Colors.Elev) }
+
+// kbdHoverStyle returns the hovered key capsule style.
+func kbdHoverStyle() paint { return st(Colors.Text, Colors.Border) }
+
+// hintLabelStyle returns the label style in the footer hints.
+func hintLabelStyle() paint { return st(Colors.Muted, Colors.Surface) }
+
+// hintLabelHoverStyle returns the hovered label style.
+func hintLabelHoverStyle() paint { return st(Colors.Text, Colors.Surface) }
+
+// Hover helpers shared by clickable regions.
+
+func tabStyle(active, hovered bool) paint {
+	switch {
+	case active:
+		return stBold(Colors.Cyan, Colors.Elev)
+	case hovered:
+		return stBold(Colors.Text, Colors.Elev)
+	default:
+		return st(Colors.Dim, Colors.Surface)
+	}
 }
 
-func hintLabelStyle() lipgloss.Style {
-	return lipgloss.NewStyle().Foreground(Colors.Muted).Background(Colors.Surface)
+func chipStyle(active, hovered bool) paint {
+	switch {
+	case active && hovered:
+		return stBold(Colors.Cyan, Colors.Elev)
+	case active:
+		return stBold(Colors.Cyan, Colors.Bg)
+	case hovered:
+		return stBold(Colors.Text, Colors.Elev)
+	default:
+		return st(Colors.Dim, Colors.Bg)
+	}
+}
+
+func crumbStyle(current, hovered bool) paint {
+	switch {
+	case current:
+		return stBold(Colors.Text, Colors.Bg)
+	case hovered:
+		return stBold(Colors.Cyan, Colors.Bg)
+	default:
+		return st(Colors.Muted, Colors.Bg)
+	}
+}
+
+func buttonStyle(b buttonSpec, hovered bool) paint {
+	primary := b.primary
+	switch {
+	case primary && hovered:
+		return stBold(Colors.Bg, Colors.Amber)
+	case primary:
+		return stBold(Colors.Amber, Colors.Elev)
+	case hovered:
+		return stBold(Colors.Text, Colors.Border)
+	default:
+		return st(Colors.Text, Colors.Elev)
+	}
 }

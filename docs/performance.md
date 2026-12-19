@@ -1,6 +1,6 @@
 # 交互性能：为什么上下移动会卡，以及修复前后对比
 
-反馈："wh 上下移动有点卡顿，不如 rs(fzf) 丝滑"。结论：光标移动本身没有节流，卡顿来自**每次按键都同步重算大量派生数据并做预览 I/O**。v0.1 修复后，`Update + View` 的一次移动在 118×32 终端下约 **0.6–1.4 ms**（1000 条列表），且**不做任何磁盘 / 子进程调用**。
+反馈："wh 上下移动有点卡顿，不如 rs(fzf) 丝滑"。结论：光标移动本身没有节流，卡顿来自**每次按键都同步重算大量派生数据并做预览 I/O**。v0.1 修复后，`Update + View` 的一次移动在 118×32 终端下约 **0.35–0.7 ms**（1000 条列表），且**不做任何磁盘 / 子进程调用**；随后鼠标优先（Herdr 风格）改造把渲染改为统一纯单元格 canvas（`Frame.Grid`），一次移动进一步降到 ~0.68 ms，悬停目标不变的鼠标移动仅 **~118 ns / 48 B**（复用缓存帧，不重绘）。
 
 ## 测量方法
 
@@ -60,20 +60,22 @@ WH_INTEGRATION=1 go test -count=1 ./internal/apps -run TestIntegrationRealScan -
 
 同一台机器、同一份基准（`go test -run '^$' -bench . -benchmem ./internal/ui`）。
 
-| 基准（118×32） | 修复前（13ee546） | 修复后 | 提升 |
+| 基准（118×32） | 修复前（13ee546） | 修复后（纯单元格 canvas） | 提升 |
 | --- | --- | --- | --- |
-| `ViewApps1000`（1000 程序单帧） | **157.6 ms**，102.1 MB，1,144,530 allocs | **1.38 ms**，137 KB，6,163 allocs | **~114×**，分配 ↓ 745× |
-| `CursorMoveApps1000`（j + View） | **161.4 ms**，104.0 MB，1,165,202 allocs | **1.43 ms**，139 KB，6,252 allocs | **~113×** |
-| `CursorMoveFiles1000`（1000 文件 j + View） | 0.87 ms（tmpfs，另有同步读预览） | **0.59 ms** | CPU ↓ 32%，**不再读盘** |
-| `ViewFiles1000`（单帧） | 0.87 ms，136 KB，3,833 allocs | **0.60 ms**，95 KB，3,480 allocs | 1.5× |
-| `CursorMovePlaces200`（200 书签 j + View） | **2.97 ms**，5.65 MB，5,386 allocs | **0.99 ms**，109 KB，4,294 allocs | **~3×**，分配 ↓ 52× |
-| `CursorMoveFilesSlowPreview`（注入 3 ms 预览读取） | （同步路径下每步 ≥ 3 ms） | **0.59 ms** | 证明 Update+View 不等待预览 I/O |
-| `CursorMoveFilesSlowFS`（`/mnt/c` 上 45 KB 文件） | **2.38 ms** | **0.81 ms** | **~2.9×**，无每步磁盘读取 |
+| `ViewApps1000`（1000 程序单帧） | **157.6 ms**，102.1 MB，1,144,530 allocs | **0.69 ms**，177 KB，5,551 allocs | **~229×**，分配 ↓ 577× |
+| `CursorMoveApps1000`（↓ + View） | **161.4 ms**，104.0 MB，1,165,202 allocs | **0.68 ms**，177 KB，5,611 allocs | **~237×** |
+| `CursorMoveFiles1000`（1000 文件 ↓ + View） | 0.87 ms（tmpfs，另有同步读预览） | **0.35 ms**，120 KB，2,493 allocs | CPU ↓ 60%，**不再读盘** |
+| `ViewFiles1000`（单帧） | 0.87 ms，136 KB，3,833 allocs | **0.37 ms**，120 KB，2,491 allocs | 2.4× |
+| `CursorMovePlaces200`（200 书签 ↓ + View） | **2.97 ms**，5.65 MB，5,386 allocs | **0.50 ms**，143 KB，3,924 allocs | **~6×**，分配 ↓ 39× |
+| `CursorMoveFilesSlowPreview`（注入 3 ms 预览读取） | （同步路径下每步 ≥ 3 ms） | **0.34 ms** | 证明 Update+View 不等待预览 I/O |
+| `CursorMoveFilesSlowFS`（`/mnt/c` 上 45 KB 文件） | **2.38 ms** | **0.52 ms** | **~4.6×**，无每步磁盘读取 |
+| `HoverMotionNoChange`（悬停同一目标，Update+View） | — | **118 ns**，48 B，1 alloc | 复用缓存帧、0 I/O |
 
 说明：
 
 - 修复前 `CursorMoveFiles1000` 在 tmpfs 上看起来不慢（0.87 ms），因为读文件很快；真实 `/mnt/c` 上每步多出一次 45 KB 读取（约 1.6–2.4 ms，取决于 9p 缓存），所以 `/mnt/c` 基准从 2.38 ms 降到 0.81 ms，并且预览去抖后连续按键完全不读盘。
-- 修复后单步 0.6–1.4 ms，主要成本是 Lipgloss 对可见行（~30 行）的样式渲染与 `runewidth` 宽度计算，已与列表总长度无关（O(可见行)）。
+- 修复后单步 0.34–0.69 ms，主要成本是把 ~30 行可见行绘制进 canvas 并对连续同样式单元格做 ANSI 输出；与列表总长度无关（O(可见行)）。canvas 为每帧保留 `Frame.Grid []Cell`（约 30–60 KB）以支持拖选复制、菜单浮层、滚动条和命中测试的精确对齐；这些额外分配换来渲染 CPU 反而比之前的 span 字符串拼接更低。
+- 鼠标移动：悬停目标不变时 `Update` 不改变状态、`View` 直接返回上一帧字符串；只有悬停目标变化才重绘（`BenchmarkHoverMotionNoChange`）。`View` 本身仍然零磁盘/零子进程 I/O。
 
 ## 回归测试
 
@@ -82,3 +84,4 @@ WH_INTEGRATION=1 go test -count=1 ./internal/apps -run TestIntegrationRealScan -
 - `TestViewIsPureNoDiskOrRunnerCalls`：连续 30 次 `View()` 的 `StatDir` / `LoadFilePreview` 计数为 0、`Runner` 调用数不变；磁盘文件改动不会被 `View` 读到，按 `r` 后才刷新；Places 视图同样为 0 I/O、0 子进程。
 - `BenchmarkCursorMoveFilesSlowPreview`：3 ms 慢预览加载下 `Update+View` 仍 ~0.6 ms。
 - `BenchmarkCursorMoveFilesSlowFS`（`WH_BENCH_DIR` 门槛）：`/mnt/c` 上实测。
+- 鼠标测试：`internal/ui/mousefirst_test.go` 覆盖悬停/右键菜单/拖选/CJK/滚动条/底部提示/模态归属；`TestViewIsPureNoDiskOrRunnerCalls` 继续保证 View 零 I/O。

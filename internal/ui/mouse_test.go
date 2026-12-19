@@ -12,19 +12,45 @@ import (
 	"wsl-hub/internal/places"
 )
 
-func (h *testHarness) click(x, y int) tea.Cmd {
+// mouseMsg sends one raw mouse event against the freshly built frame.
+func (h *testHarness) mouseMsg(msg tea.MouseMsg) tea.Cmd {
 	h.t.Helper()
 	h.m.frame = BuildFrame(h.m)
-	_, cmd := h.m.Update(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	_, cmd := h.m.Update(msg)
 	h.syncFrame()
 	return cmd
 }
 
+// click sends a press + release (no movement) at (x, y): a left click.
+func (h *testHarness) click(x, y int) tea.Cmd {
+	h.t.Helper()
+	c1 := h.mouseMsg(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	c2 := h.mouseMsg(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft})
+	return batchCmds(c1, c2)
+}
+
+func (h *testHarness) pressLeft(x, y int) tea.Cmd {
+	return h.mouseMsg(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+}
+
+func (h *testHarness) releaseLeft(x, y int) tea.Cmd {
+	return h.mouseMsg(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft})
+}
+
+// moveTo sends a hover motion (no button held).
+func (h *testHarness) moveTo(x, y int) tea.Cmd {
+	return h.mouseMsg(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionMotion, Button: tea.MouseButtonNone})
+}
+
+// dragTo sends a motion with the left button held.
+func (h *testHarness) dragTo(x, y int) tea.Cmd {
+	return h.mouseMsg(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionMotion, Button: tea.MouseButtonLeft})
+}
+
 func (h *testHarness) rightClick(x, y int) tea.Cmd {
 	h.t.Helper()
-	h.m.frame = BuildFrame(h.m)
-	_, cmd := h.m.Update(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonRight})
-	h.syncFrame()
+	cmd := h.mouseMsg(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonRight})
+	h.mouseMsg(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionRelease, Button: tea.MouseButtonRight})
 	return cmd
 }
 
@@ -154,13 +180,19 @@ func TestFrameHitGeometry(t *testing.T) {
 	if len(f.Hits) != 0 || !f.Tiny {
 		t.Errorf("tiny frame hits = %+v tiny=%v", f.Hits, f.Tiny)
 	}
-	// Footer/status rows never carry hits.
+	// Footer hints are clickable (HitHint), but the status row never carries hits.
 	h.m.SetSize(100, 28)
 	f = BuildFrame(h.m)
 	for _, hit := range f.Hits {
-		if hit.Rect.Y >= f.H-2 {
-			t.Errorf("hit on footer/status row: %+v", hit)
+		if hit.Rect.Y == f.H-2 {
+			t.Errorf("hit on status row: %+v", hit)
 		}
+		if hit.Rect.Y == f.H-1 && hit.Kind != HitHint {
+			t.Errorf("non-hint hit on footer row: %+v", hit)
+		}
+	}
+	if hints := f.HitsOfKind(HitHint); len(hints) == 0 {
+		t.Error("footer hints should be clickable")
 	}
 }
 
@@ -494,34 +526,43 @@ func TestWheelScrolling(t *testing.T) {
 	}
 }
 
-func TestRightClickHasNoAction(t *testing.T) {
+func TestRightClickOpensMenuAndSelectsRow(t *testing.T) {
 	h := newHarness(t)
 	h.setApps()
 	h.m.cursor[ViewApps] = 1
 	h.m.refreshPreview()
 	h.syncFrame()
 	rows := BuildFrame(h.m).HitsOfKind(HitRow)
+	// Right-click on row 0 selects it first and opens its context menu.
 	h.rightClick(rows[0].Rect.X+4, rows[0].Rect.Y)
-	if h.m.cursor[ViewApps] != 1 {
-		t.Errorf("right click changed cursor to %d", h.m.cursor[ViewApps])
+	if h.m.cursor[ViewApps] != 0 {
+		t.Errorf("right click cursor = %d, want 0", h.m.cursor[ViewApps])
+	}
+	if h.m.menu == nil || !h.m.menu.titleHasPrefix("启动台") {
+		t.Fatalf("right click on row should open app menu, got %+v", h.m.menu)
 	}
 	if len(h.bgCalls) != 0 || len(h.execCalls) != 0 {
-		t.Error("right click triggered an action")
+		t.Error("right click must not execute a menu action by itself")
 	}
 	if h.m.lastClick.valid {
 		t.Error("right click should not arm double-click detection")
 	}
-	// Left click still works afterwards.
-	h.click(rows[0].Rect.X+4, rows[0].Rect.Y)
-	if h.m.cursor[ViewApps] != 0 {
-		t.Errorf("left click after right click: cursor=%d", h.m.cursor[ViewApps])
+	// Right-click again closes the menu without opening another.
+	h.rightClick(rows[2].Rect.X+4, rows[2].Rect.Y)
+	if h.m.menu != nil {
+		t.Error("right click while menu open should close it")
 	}
-	// Release events are ignored too.
+	// Left click still selects rows afterwards.
+	h.click(rows[0].Rect.X+4, rows[0].Rect.Y)
+	if h.m.cursor[ViewApps] != 0 || h.m.menu != nil {
+		t.Errorf("left click after right click: cursor=%d menu=%v", h.m.cursor[ViewApps], h.m.menu != nil)
+	}
+	// A release without a preceding press is ignored.
 	h.syncFrame()
 	rows = BuildFrame(h.m).HitsOfKind(HitRow)
 	_, cmd := h.m.Update(tea.MouseMsg{X: rows[2].Rect.X + 4, Y: rows[2].Rect.Y, Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft})
 	if cmd != nil || h.m.cursor[ViewApps] != 0 {
-		t.Error("mouse release should be ignored")
+		t.Error("stray mouse release should be ignored")
 	}
 }
 

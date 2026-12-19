@@ -463,6 +463,51 @@ func (m *Model) confirmDelete(yes bool) tea.Cmd {
 
 // Preview button actions -----------------------------------------------------
 
+// runHint executes a clickable footer hint by its action id (same action as
+// the corresponding key).
+func (m *Model) runHint(act string) tea.Cmd {
+	switch act {
+	case "default":
+		return m.defaultAction()
+	case "explorer":
+		return m.globalExplorer()
+	case "edit":
+		return m.editExtra()
+	case "help":
+		m.openHelp()
+		return nil
+	case "exe":
+		return m.toggleShowWinExe()
+	case "refresh":
+		return m.refresh()
+	case "esc":
+		return m.handleEsc()
+	case "bookmark":
+		return m.bookmarkCurrent()
+	case "delete":
+		return m.requestDeleteBookmark()
+	case "openwin":
+		return m.openWithWindows()
+	case "copywin":
+		return m.copyPath(true)
+	case "copywsl":
+		return m.copyPath(false)
+	case "back":
+		return m.backspaceAction()
+	case "hidden":
+		return m.toggleHidden()
+	case "close-help":
+		m.closeHelp()
+		return nil
+	case "tab":
+		m.closeHelp()
+		return m.switchView(1)
+	case "quit":
+		return m.quit()
+	}
+	return nil
+}
+
 func (m *Model) runButton(id string) tea.Cmd {
 	switch id {
 	case "app:start":

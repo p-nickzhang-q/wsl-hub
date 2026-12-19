@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -36,6 +37,9 @@ const usageText = `wsl-hub (wh) — WSL 终端工作台：启动程序、跳转�
           Ctrl+Shift+Y 复制 WSL 路径（不支持时用预览区按钮）；Ctrl+B 收藏；
           F2 切换隐藏文件；Ctrl+R 刷新；Backspace 上级目录（筛选为空时）
   Ctrl+R               刷新当前视图
+  鼠标: 左键单击选中/触发；双击默认动作；左键拖拽选中文本并复制；右键打开
+        上下文菜单（↑↓/j/k 移动，Enter 执行，Esc 关闭）；悬停高亮；滚轮滚动
+        列表/预览/长菜单；溢出时显示可点击/拖拽的滚动条
   F1                   帮助层（Esc 或 F1 关闭）
   Esc                  有筛选先清空；为空时退出并写 --cwd-file
   Ctrl+C               立即退出（任何模式）并写 --cwd-file 以便 shell cd
@@ -43,14 +47,17 @@ const usageText = `wsl-hub (wh) — WSL 终端工作台：启动程序、跳转�
 
 选项:
   --cwd-file <path>    退出时把当前目录写入该文件（配合 shell/wh.sh 实现退出后 cd）
-  --no-mouse           关闭鼠标捕获（保留终端原生文本选择）
+  --no-mouse           关闭鼠标捕获（保留终端原生文本选择 / 右键粘贴）
+  --mouse-motion <mode> 鼠标上报模式: all（默认，含悬停 + 拖拽）或 cell（仅拖拽，
+                       更省带宽；也可写 ~/.config/wsl-hub/config.json
+                       {"mouse_motion": "cell"}）
   --dir <path>         启动时文件视图所在目录（默认当前目录）
   --view <apps|places|files>  启动时显示的视图（默认 apps）
   --version            显示版本
   --help               显示本帮助
 
 配置与缓存:
-  ~/.config/wsl-hub/config.json          {"mouse": false} 可关闭鼠标
+  ~/.config/wsl-hub/config.json          {"mouse": false} 关闭鼠标；{"mouse_motion": "cell"} 仅拖拽上报
   ~/.config/run-selector/config.conf     程序额外参数（兼容 rs）
   ~/.config/dir-selector/dirs.conf       目录书签（兼容 ds）
   ~/.cache/wsl-hub/apps.json             程序缓存（24h）
@@ -68,6 +75,7 @@ func main() {
 	fs.Usage = func() { fmt.Print(usageText) }
 	cwdFile := fs.String("cwd-file", "", "write the current directory to this file on exit")
 	noMouse := fs.Bool("no-mouse", false, "disable mouse reporting")
+	mouseMotion := fs.String("mouse-motion", "", "mouse reporting mode: all (default, hover + drag) or cell (drag only)")
 	dir := fs.String("dir", "", "initial directory for the Files view")
 	view := fs.String("view", "apps", "initial view: apps, places or files")
 	showVersion := fs.Bool("version", false, "print version and exit")
@@ -86,6 +94,13 @@ func main() {
 	paths := config.DefaultPaths()
 	runtimeCfg := config.LoadRuntimeConfig(filepath.Join(paths.ConfigDir, config.RuntimeFileName))
 	mouse := runtimeCfg.MouseEnabled() && !*noMouse
+	motion := strings.ToLower(strings.TrimSpace(*mouseMotion))
+	if motion == "" {
+		motion = strings.ToLower(strings.TrimSpace(runtimeCfg.MouseMotion))
+	}
+	if motion != "cell" {
+		motion = "all"
+	}
 
 	initialView := ui.ViewApps
 	switch *view {
@@ -104,6 +119,7 @@ func main() {
 		Paths:       paths,
 		CwdFile:     *cwdFile,
 		NoMouse:     !mouse,
+		MouseMotion: motion,
 		InitialDir:  *dir,
 		InitialView: initialView,
 		Distro:      win.DistroLabel(),
@@ -111,7 +127,11 @@ func main() {
 
 	programOpts := []tea.ProgramOption{tea.WithAltScreen()}
 	if mouse {
-		programOpts = append(programOpts, tea.WithMouseCellMotion())
+		if motion == "cell" {
+			programOpts = append(programOpts, tea.WithMouseCellMotion())
+		} else {
+			programOpts = append(programOpts, tea.WithMouseAllMotion())
+		}
 	}
 	program := tea.NewProgram(model, programOpts...)
 	if _, err := program.Run(); err != nil {
