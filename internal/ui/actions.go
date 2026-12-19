@@ -45,13 +45,13 @@ func (m *Model) refresh() tea.Cmd {
 		m.appScanning = true
 		return tea.Batch(m.setToast("正在刷新程序列表…", ToastInfo), m.scanAppsCmd(true))
 	case ViewPlaces:
-		m.statsCache = map[string]files.DirStats{}
 		m.reloadBookmarks()
 		m.drives = places.Drives(m.opts.Win.MountRoot())
+		m.drivesRev++
 		m.rebuildRecent()
 		m.clampCursor()
-		m.refreshPreview()
-		return tea.Batch(m.setToast("已刷新目录列表", ToastOK), m.loadRecentCmd())
+		m.invalidatePreview()
+		return batchCmds(m.setToast("已刷新目录列表", ToastOK), m.loadRecentCmd())
 	case ViewFiles:
 		_ = m.reloadFiles(true)
 		return m.setToast("已刷新目录", ToastOK)
@@ -62,14 +62,15 @@ func (m *Model) refresh() tea.Cmd {
 // Files navigation -----------------------------------------------------------
 
 func (m *Model) reloadFiles(keepCursor bool) error {
-	m.statsCache = map[string]files.DirStats{}
 	list, err := files.List(m.dir, m.showHidden)
+	m.entriesRev++
 	if err != nil {
 		m.fileErr = err
 		m.entries = nil
 		m.cursor[ViewFiles] = 0
 		m.scroll[ViewFiles] = 0
-		m.refreshPreview()
+		m.clampCursor()
+		m.invalidatePreview()
 		return err
 	}
 	m.fileErr = nil
@@ -79,7 +80,7 @@ func (m *Model) reloadFiles(keepCursor bool) error {
 		m.scroll[ViewFiles] = 0
 	}
 	m.clampCursor()
-	m.refreshPreview()
+	m.invalidatePreview()
 	return nil
 }
 
@@ -113,9 +114,9 @@ func (m *Model) changeDir(dir, selectAfter string) (tea.Cmd, bool) {
 		}
 	}
 	m.recordVisit(abs)
-	m.updateDirWin()
+	winCmd := m.afterDirChanged(abs)
 	m.refreshPreview()
-	return nil, true
+	return winCmd, true
 }
 
 func (m *Model) recordVisit(dir string) {
@@ -185,6 +186,7 @@ func (m *Model) launchSelected() tea.Cmd {
 	// Record usage immediately, then keep the same app selected even though
 	// frecency sorting may move it.
 	m.usage.Record(app.UsageKey(), m.now())
+	m.usageRev++
 	_ = apps.SaveUsage(m.cachePath(apps.UsageFileName), m.usage)
 	m.reselectApp(app.ID)
 	m.refreshPreview()
@@ -501,6 +503,8 @@ func (m *Model) toggleAppFilterID(kind string) tea.Cmd {
 		return m.toggleAppFilter(AppFilterCLI)
 	case "appfilter:gui":
 		return m.toggleAppFilter(AppFilterGUI)
+	case "appfilter:exe":
+		return m.toggleShowWinExe()
 	default:
 		return m.toggleAppFilter(AppFilterAll)
 	}
@@ -522,10 +526,25 @@ func (m *Model) togglePlaceFilterID(kind string) tea.Cmd {
 // countLabel helpers ---------------------------------------------------------
 
 func (m *Model) appCountLabel() string {
-	if m.appCacheAt.IsZero() {
-		return fmt.Sprintf("%d 个程序 · 无缓存", len(m.apps))
+	exe := 0
+	for _, a := range m.apps {
+		if a.WinExe {
+			exe++
+		}
 	}
-	return fmt.Sprintf("%d 个程序 · 缓存 %s", len(m.apps), formatAgoShort(m.appCacheAt, m.now()))
+	visible := len(m.apps)
+	label := fmt.Sprintf("%d 个程序", visible)
+	if exe > 0 {
+		if m.showWinExe {
+			label = fmt.Sprintf("%d 个程序（含 %d 个 exe）", visible, exe)
+		} else {
+			label = fmt.Sprintf("%d 个程序（%d 个 exe 已隐藏，按 X 显示）", visible-exe, exe)
+		}
+	}
+	if m.appCacheAt.IsZero() {
+		return label + " · 无缓存"
+	}
+	return label + " · 缓存 " + formatAgoShort(m.appCacheAt, m.now())
 }
 
 func (m *Model) placeCountLabel() string {

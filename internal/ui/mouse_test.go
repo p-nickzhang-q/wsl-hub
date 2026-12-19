@@ -67,7 +67,7 @@ func TestFrameHitGeometry(t *testing.T) {
 	}
 	// Filter chips: 5 in the Apps view, on the filter row.
 	chips := f.HitsOfKind(HitChip)
-	if len(chips) != 5 {
+	if len(chips) != 6 {
 		t.Fatalf("app chips = %d", len(chips))
 	}
 	for _, c := range chips {
@@ -278,11 +278,13 @@ func TestClickRowSelectsAndDoubleClickEnters(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("place rows = %+v", rows)
 	}
-	// Single click on the second row selects it and updates the preview.
+	// Single click on the second row selects it and updates the preview
+	// (selection is immediate; the preview body loads via the debounced cmd).
 	h.click(rows[1].Rect.X+4, rows[1].Rect.Y)
 	if h.m.cursor[ViewPlaces] != 1 {
 		t.Fatalf("cursor after click = %d", h.m.cursor[ViewPlaces])
 	}
+	h.settlePreview()
 	if h.m.previewKey != "place:"+target {
 		t.Errorf("preview key = %q, want %q", h.m.previewKey, "place:"+target)
 	}
@@ -422,6 +424,7 @@ func TestWheelScrolling(t *testing.T) {
 	h := newHarness(t)
 	h.rune('3')
 	h.selectFile("big.txt")
+	h.settlePreview()
 	f := BuildFrame(h.m)
 	if !f.ShowPreview || f.PreviewMax <= 0 {
 		t.Fatalf("expected scrollable preview: show=%v max=%d body=%s", f.ShowPreview, f.PreviewMax, formatRect(f.PreviewBody))

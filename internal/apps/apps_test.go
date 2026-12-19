@@ -156,6 +156,11 @@ func TestScanWindowsWithFakeClient(t *testing.T) {
 	os.MkdirAll(binDir, 0o755)
 	os.WriteFile(filepath.Join(binDir, "calc.exe"), []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(binDir, "uninstall-tool.exe"), []byte("x"), 0o644)
+	for _, f := range []string{"mnt/c/Windows/wt.exe", "mnt/c/Windows/readme.pdf", "mnt/c/Foo/uninst.exe"} {
+		full := filepath.Join(root, filepath.FromSlash(f))
+		os.MkdirAll(filepath.Dir(full), 0o755)
+		os.WriteFile(full, []byte("x"), 0o644)
+	}
 
 	fake := &execx.Fake{
 		Paths: map[string]string{
@@ -165,8 +170,15 @@ func TestScanWindowsWithFakeClient(t *testing.T) {
 		Respond: func(name string, args []string) (string, error) {
 			switch {
 			case strings.Contains(name, "powershell"):
+				// Normal shortcut + duplicate target with a longer name, a help
+				// entry, an uninstaller, a documentation link and a broken
+				// target (file is missing under the fake root).
 				return "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Windows Terminal.lnk\tC:\\Windows\\wt.exe\t\r\n" +
-					"C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\卸载 Foo.lnk\tC:\\Foo\\uninst.exe\t\r\n", nil
+					"C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Windows Terminal (Admin).lnk\tC:\\Windows\\wt.exe\t\r\n" +
+					"C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\7-Zip Help.lnk\tC:\\Windows\\wt.exe\t\r\n" +
+					"C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\卸载 Foo.lnk\tC:\\Foo\\uninst.exe\t\r\n" +
+					"C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Release Notes.lnk\tC:\\Windows\\readme.pdf\t\r\n" +
+					"C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Broken.lnk\tC:\\Missing\\gone.exe\t\r\n", nil
 			case strings.Contains(name, "cmd"):
 				return `C:\bin`, nil
 			}
@@ -184,13 +196,18 @@ func TestScanWindowsWithFakeClient(t *testing.T) {
 		t.Fatalf("windows apps = %+v", got)
 	}
 	wt, ok := names["Windows Terminal"]
-	if !ok || wt.Kind != KindWindows || wt.Type != TypeGUI || wt.WinPath != `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Windows Terminal.lnk` ||
+	if !ok || wt.Kind != KindWindows || wt.Type != TypeGUI || wt.WinExe || wt.WinPath != `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Windows Terminal.lnk` ||
 		wt.SourcePath != "/mnt/c/ProgramData/Microsoft/Windows/Start Menu/Programs/Windows Terminal.lnk" || wt.Target != `C:\Windows\wt.exe` || wt.Source != "Start Menu" {
 		t.Errorf("terminal app = %+v", wt)
 	}
 	calc, ok := names["calc"]
-	if !ok || calc.WinPath != `C:\bin\calc.exe` || calc.Source != "Windows PATH" || calc.SourcePath != "/mnt/c/bin/calc.exe" {
+	if !ok || !calc.WinExe || calc.WinPath != `C:\bin\calc.exe` || calc.Source != "Windows PATH" || calc.SourcePath != "/mnt/c/bin/calc.exe" {
 		t.Errorf("calc app = %+v", calc)
+	}
+	for _, noisy := range []string{"Windows Terminal (Admin)", "7-Zip Help", "卸载 Foo", "Release Notes", "Broken"} {
+		if _, ok := names[noisy]; ok {
+			t.Errorf("noisy/broken/duplicate shortcut %q should be filtered", noisy)
+		}
 	}
 	if _, ok := names["卸载 Foo"]; ok {
 		t.Error("uninstaller shortcut should be skipped")
@@ -291,6 +308,9 @@ func TestCacheRoundTripAndTTL(t *testing.T) {
 	}
 	if len(out.Apps) != 1 || out.Apps[0].Name != "X" || !out.ScannedAt.Equal(now) {
 		t.Errorf("cache = %+v", out)
+	}
+	if out.Version != CacheVersion {
+		t.Errorf("cache version = %d, want %d", out.Version, CacheVersion)
 	}
 	if !out.Fresh(now.Add(23 * time.Hour)) {
 		t.Error("23h old cache should be fresh")

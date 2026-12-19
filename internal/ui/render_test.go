@@ -84,6 +84,7 @@ func TestRenderHelpAtSizes(t *testing.T) {
 func TestRenderAppsSkeletonWhileScanning(t *testing.T) {
 	h := newHarness(t)
 	h.m.apps = nil
+	h.m.appsRev++
 	h.m.appScanning = true
 	out := h.view()
 	mustContain(t, out, "正在扫描程序")
@@ -100,6 +101,7 @@ func TestRenderFilesPreviewScrolling(t *testing.T) {
 	h := newHarness(t)
 	h.rune('3')
 	h.selectFile("big.txt")
+	h.settlePreview()
 	out := h.view()
 	mustContain(t, out, "line")
 	mustContain(t, out, "big.txt")

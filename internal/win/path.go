@@ -375,7 +375,8 @@ func psQuote(s string) string {
 }
 
 // StartMenuLinks scans every Start Menu Programs folder for .lnk files using
-// one batched PowerShell call. It degrades to (nil, nil) when /mnt/c or
+// one batched PowerShell call. Shortcuts whose target resolves to a missing
+// /mnt path are dropped. It degrades to (nil, nil) when /mnt/c or
 // powershell.exe is unavailable.
 func (c *Client) StartMenuLinks(ctx context.Context) ([]Link, error) {
 	dirs := c.StartMenuDirs()
@@ -414,7 +415,72 @@ func (c *Client) StartMenuLinks(ctx context.Context) ([]Link, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ParseLnkOutput(out), nil
+	links := ParseLnkOutput(out)
+	existing := make([]Link, 0, len(links))
+	for _, l := range links {
+		if c.linkTargetExists(l.Target) {
+			existing = append(existing, l)
+		}
+	}
+	return existing, nil
+}
+
+// winEnv expands the common %VAR% environment variables that appear in
+// shortcut targets so existence checks work outside cmd.exe.
+func winEnv(target string) string {
+	if !strings.Contains(target, "%") {
+		return target
+	}
+	var b strings.Builder
+	for i := 0; i < len(target); {
+		j := strings.IndexByte(target[i:], '%')
+		if j < 0 {
+			b.WriteString(target[i:])
+			break
+		}
+		j += i
+		b.WriteString(target[i:j])
+		k := strings.IndexByte(target[j+1:], '%')
+		if k < 0 {
+			b.WriteString(target[j:])
+			break
+		}
+		k += j + 1
+		name := strings.ToUpper(target[j+1 : k])
+		val := ""
+		switch name {
+		case "WINDIR", "SYSTEMROOT":
+			val = `C:\Windows`
+		case "PROGRAMFILES":
+			val = `C:\Program Files`
+		case "PROGRAMFILES(X86)":
+			val = `C:\Program Files (x86)`
+		case "PROGRAMDATA":
+			val = `C:\ProgramData`
+		case "SYSTEMDRIVE":
+			val = `C:`
+		}
+		if val != "" {
+			b.WriteString(val)
+		} else {
+			b.WriteString(target[j : k+1])
+		}
+		i = k + 1
+	}
+	return b.String()
+}
+
+// linkTargetExists checks that a shortcut target which maps to /mnt exists on
+// disk. Targets that cannot be mapped (UNC paths, shell: links, AppIDs) are
+// treated as existing because we cannot verify them here.
+func (c *Client) linkTargetExists(target string) bool {
+	wsl, ok := WinPathToWSL(winEnv(strings.TrimSpace(target)))
+	if !ok || !strings.HasPrefix(wsl, "/mnt/") {
+		return true
+	}
+	full := filepath.Join(c.root(), strings.TrimPrefix(wsl, "/"))
+	_, err := os.Stat(full)
+	return err == nil
 }
 
 // WinExe is one .exe discovered on the Windows PATH.

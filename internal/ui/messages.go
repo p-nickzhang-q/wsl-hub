@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"wsl-hub/internal/apps"
+	"wsl-hub/internal/files"
 	"wsl-hub/internal/places"
 )
 
@@ -117,6 +118,26 @@ type appsScannedMsg struct {
 // recentLoadedMsg carries zoxide history (may be empty).
 type recentLoadedMsg struct {
 	items []places.RecentItem
+}
+
+// previewDueMsg fires after the debounce window for generation gen.
+type previewDueMsg struct {
+	gen int
+}
+
+// previewLoadedMsg carries the result of an async preview load.
+type previewLoadedMsg struct {
+	gen     int
+	key     string
+	path    string // places: WSL path whose Windows path was resolved
+	preview files.Preview
+	winPath string
+}
+
+// winPathMsg carries an async Windows-path translation for the breadcrumb.
+type winPathMsg struct {
+	path string
+	win  string
 }
 
 // toastExpireMsg clears a toast when its timer fires.

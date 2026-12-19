@@ -9,6 +9,10 @@ import (
 // CacheFileName is the app cache file under ~/.cache/wsl-hub.
 const CacheFileName = "apps.json"
 
+// CacheVersion is bumped whenever discovery/curation semantics change so an
+// older cache is refreshed in the background (and normalized for display).
+const CacheVersion = 2
+
 // UsageFileName is the launch history file under ~/.cache/wsl-hub.
 const UsageFileName = "usage.json"
 
@@ -24,6 +28,7 @@ func LoadCache(path string) (*Cache, error) {
 
 // SaveCache writes the app cache atomically.
 func SaveCache(path string, c Cache) error {
+	c.Version = CacheVersion
 	if c.ScannedAt.IsZero() {
 		c.ScannedAt = time.Now()
 	}

@@ -42,6 +42,15 @@ type Options struct {
 	InitialDir  string
 	InitialView View
 	Distro      string
+
+	// StatDir and LoadFilePreview perform the only preview I/O. They are
+	// invoked from tea.Cmds (never from View/Update) and can be wrapped by
+	// tests to count calls or simulate slow disks.
+	StatDir         func(path string, top int) files.DirStats
+	LoadFilePreview func(e files.Entry) files.Preview
+	// PreviewTick schedules previewDueMsg after PreviewDebounce. Tests replace
+	// it with a no-op so they can drive previewDueMsg deterministically.
+	PreviewTick func(gen int) tea.Cmd
 }
 
 func (o *Options) normalize() {
@@ -86,6 +95,77 @@ func (o *Options) normalize() {
 	if o.Distro == "" {
 		o.Distro = win.DistroLabel()
 	}
+	if o.StatDir == nil {
+		o.StatDir = files.StatDir
+	}
+	if o.LoadFilePreview == nil {
+		o.LoadFilePreview = files.PreviewEntry
+	}
+	if o.PreviewTick == nil {
+		o.PreviewTick = func(gen int) tea.Cmd {
+			return tea.Tick(PreviewDebounce, func(time.Time) tea.Msg {
+				return previewDueMsg{gen: gen}
+			})
+		}
+	}
+}
+
+// PreviewDebounce is how long the selection must stay put before the preview
+// loader runs. Holding j/k therefore issues no reads until the cursor stops.
+const PreviewDebounce = 80 * time.Millisecond
+
+// previewCacheLimit bounds the number of cached previews per process.
+const previewCacheLimit = 128
+
+// previewEntry is a loaded preview cached by selection key.
+type previewEntry struct {
+	preview files.Preview
+	winPath string
+}
+
+// View caches ----------------------------------------------------------------
+// Filtering, frecency sorting and list-line building are derived purely from
+// model data. Each cache records the inputs it was built from and is rebuilt
+// only when one of them changes, so View/Update never re-sort or re-filter a
+// large list per keystroke.
+
+type appsViewCache struct {
+	valid    bool
+	nApps    int
+	appsRev  uint64
+	usageRev uint64
+	filter   AppFilter
+	query    string
+	showExe  bool
+	scanning bool
+	bucket   int64
+	list     []apps.App
+	lines    []listLine
+}
+
+type placesViewCache struct {
+	valid        bool
+	bookmarksRev uint64
+	recentRev    uint64
+	drivesRev    uint64
+	nBookmarks   int
+	nRecent      int
+	nDrives      int
+	filter       PlaceFilter
+	query        string
+	bucket       int64
+	list         []places.Place
+	lines        []listLine
+}
+
+type filesViewCache struct {
+	valid      bool
+	entriesRev uint64
+	dir        string
+	nEntries   int
+	query      string
+	list       []files.Entry
+	lines      []listLine
 }
 
 // Model is the Bubble Tea model for wsl-hub.
@@ -108,22 +188,41 @@ type Model struct {
 	rules       []config.ExtraRule
 	appScanning bool
 	appCacheAt  time.Time
+	showWinExe  bool
 
 	bookmarks    []config.Bookmark
 	recentZox    []places.RecentItem
 	recent       []places.RecentItem
 	drives       []places.Place
 	visits       places.Visits
-	statsCache   map[string]files.DirStats
 	pathWinCache map[string]string
 
-	dir           string
-	dirWin        string
-	entries       []files.Entry
-	fileErr       error
-	preview       files.Preview
-	previewKey    string
-	previewScroll int
+	// revisions invalidate the derived view caches
+	appsRev      uint64
+	usageRev     uint64
+	bookmarksRev uint64
+	recentRev    uint64
+	drivesRev    uint64
+	entriesRev   uint64
+	appsC        appsViewCache
+	placesC      placesViewCache
+	filesC       filesViewCache
+
+	dir     string
+	dirWin  string
+	entries []files.Entry
+	fileErr error
+
+	// Preview state: loaded preview for previewKey; previewGen increments on
+	// every selection/data change; previewPendingGen marks the generation
+	// with a debounce timer or load in flight.
+	preview           files.Preview
+	previewKey        string
+	previewWin        string
+	previewScroll     int
+	previewGen        int
+	previewPendingGen int
+	previewCache      map[string]previewEntry
 
 	cursor [3]int
 	scroll [3]int
@@ -149,8 +248,8 @@ func NewModel(opts Options) *Model {
 		height:       24,
 		view:         opts.InitialView,
 		mouseEnabled: !opts.NoMouse,
-		statsCache:   map[string]files.DirStats{},
 		pathWinCache: map[string]string{},
+		previewCache: map[string]previewEntry{},
 	}
 	if m.view < ViewApps || m.view > ViewFiles {
 		m.view = ViewApps
@@ -160,6 +259,7 @@ func NewModel(opts Options) *Model {
 	m.visits = places.LoadVisits(m.cachePath(places.VisitsFileName))
 	m.usage = apps.LoadUsage(m.cachePath(apps.UsageFileName))
 	m.drives = places.Drives(m.opts.Win.MountRoot())
+	m.drivesRev++
 
 	dir := opts.InitialDir
 	if dir == "" {
@@ -175,30 +275,38 @@ func NewModel(opts Options) *Model {
 	}
 	m.dir = dir
 	m.reloadFiles(false)
-	m.updateDirWin()
+	m.initDirWin()
 
 	if c, err := apps.LoadCache(m.cachePath(apps.CacheFileName)); err == nil && c != nil {
-		m.apps = apps.ApplyExtras(c.Apps, m.rules)
+		m.apps = apps.ApplyExtras(apps.NormalizeCachedApps(c.Apps), m.rules)
 		m.appCacheAt = c.ScannedAt
 		m.appScanning = !c.Fresh(m.now())
 	} else {
 		m.appScanning = true
 	}
+	m.appsRev++
 	m.rebuildRecent()
 	m.clampCursor()
 	m.refreshPreview()
 	return m
 }
 
-// Init starts background app scanning (when cache missing/stale) and the
-// zoxide recent-directory query.
+// Init starts background app scanning (when cache missing/stale), the
+// zoxide recent-directory query, the initial Windows path lookup and the
+// debounced preview load.
 func (m *Model) Init() tea.Cmd {
 	var cmds []tea.Cmd
 	if m.appScanning {
 		cmds = append(cmds, m.scanAppsCmd(false))
 	}
 	cmds = append(cmds, m.loadRecentCmd())
-	return tea.Batch(cmds...)
+	if m.dirWin == "" {
+		if _, cached := m.pathWinCache[m.dir]; !cached {
+			cmds = append(cmds, m.winPathCmd(m.dir))
+		}
+	}
+	cmds = append(cmds, m.ensurePreviewScheduled())
+	return batchCmds(cmds...)
 }
 
 // Option accessors for tests -------------------------------------------------
@@ -239,7 +347,7 @@ func (m *Model) frameData() *Frame {
 	return BuildFrame(m)
 }
 
-// buildListLines and related helpers ---------------------------------------
+// buildListLines and derived view caches ------------------------------------
 
 type lineKind int
 
@@ -255,12 +363,38 @@ type listLine struct {
 	item int // index into the filtered items (lineItem only)
 }
 
-// visibleApps returns the filtered, frecency-sorted app list.
-func (m *Model) visibleApps() []apps.App {
+func (m *Model) visibleApps() []apps.App       { return m.ensureAppsView().list }
+func (m *Model) visiblePlaces() []places.Place { return m.ensurePlacesView().list }
+func (m *Model) visibleFiles() []files.Entry   { return m.ensureFilesView().list }
+
+// ensureAppsView rebuilds the filtered, frecency-sorted app list and its
+// display lines only when one of the inputs changed.
+func (m *Model) ensureAppsView() *appsViewCache {
+	c := &m.appsC
+	bucket := m.now().Unix() / 60
+	q := m.queries[ViewApps]
+	if c.valid && c.nApps == len(m.apps) && c.appsRev == m.appsRev && c.usageRev == m.usageRev &&
+		c.filter == m.appFilter && c.query == q && c.showExe == m.showWinExe &&
+		c.scanning == m.appScanning && c.bucket == bucket {
+		return c
+	}
+	c.valid = true
+	c.nApps = len(m.apps)
+	c.appsRev = m.appsRev
+	c.usageRev = m.usageRev
+	c.filter = m.appFilter
+	c.query = q
+	c.showExe = m.showWinExe
+	c.scanning = m.appScanning
+	c.bucket = bucket
+
 	sorted := apps.SortApps(m.apps, m.usage, m.now())
-	q := strings.ToLower(strings.TrimSpace(m.Query()))
+	lowerQ := strings.ToLower(strings.TrimSpace(q))
 	out := make([]apps.App, 0, len(sorted))
 	for _, a := range sorted {
+		if a.WinExe && !m.showWinExe {
+			continue
+		}
 		switch m.appFilter {
 		case AppFilterLinux:
 			if a.Kind != apps.KindLinux {
@@ -279,12 +413,14 @@ func (m *Model) visibleApps() []apps.App {
 				continue
 			}
 		}
-		if q != "" && !appMatches(a, q) {
+		if lowerQ != "" && !appMatches(a, lowerQ) {
 			continue
 		}
 		out = append(out, a)
 	}
-	return out
+	c.list = out
+	c.lines = m.appLinesFor(out)
+	return c
 }
 
 func appMatches(a apps.App, q string) bool {
@@ -296,8 +432,81 @@ func appMatches(a apps.App, q string) bool {
 	return false
 }
 
-// visiblePlaces returns the filtered Places list.
-func (m *Model) visiblePlaces() []places.Place {
+func (m *Model) appLinesFor(items []apps.App) []listLine {
+	if m.appScanning && len(m.apps) == 0 {
+		lines := []listLine{{kind: lineGroup, text: "正在扫描程序（Linux .desktop / bin · Windows 开始菜单 / PATH）…"}}
+		for i := 0; i < 4; i++ {
+			lines = append(lines, listLine{kind: lineSkeleton, text: "▓▓▓▓▓▓▓▓░░░░░░░░░░░░"})
+		}
+		return lines
+	}
+	if len(items) == 0 {
+		text := "没有匹配的程序"
+		if len(m.apps) == 0 {
+			text = "没有发现可启动的程序"
+		}
+		return []listLine{{kind: lineGroup, text: text}}
+	}
+	used := make([]int, 0, len(items))
+	rest := make([]int, 0, len(items))
+	for i, a := range items {
+		if e := m.usage[a.UsageKey()]; e.Count > 0 {
+			used = append(used, i)
+		} else {
+			rest = append(rest, i)
+		}
+	}
+	var lines []listLine
+	if len(used) > 0 {
+		lines = append(lines, listLine{kind: lineGroup, text: fmt.Sprintf("常用 · %d 项", len(used))})
+		for _, i := range used {
+			lines = append(lines, listLine{kind: lineItem, item: i})
+		}
+		if len(rest) > 0 {
+			label := "全部来源"
+			if m.appFilter != AppFilterAll {
+				label = m.appFilter.Label()
+			}
+			lines = append(lines, listLine{kind: lineGroup, text: fmt.Sprintf("%s · %d 项", label, len(rest))})
+			for _, i := range rest {
+				lines = append(lines, listLine{kind: lineItem, item: i})
+			}
+		}
+		return lines
+	}
+	label := "全部来源"
+	if m.appFilter != AppFilterAll {
+		label = m.appFilter.Label()
+	}
+	lines = append(lines, listLine{kind: lineGroup, text: fmt.Sprintf("%s · %d 项", label, len(items))})
+	for i := range items {
+		lines = append(lines, listLine{kind: lineItem, item: i})
+	}
+	return lines
+}
+
+// ensurePlacesView rebuilds the Places list when bookmarks, recent dirs,
+// drives, filter or query change.
+func (m *Model) ensurePlacesView() *placesViewCache {
+	c := &m.placesC
+	bucket := m.now().Unix() / 60
+	q := m.queries[ViewPlaces]
+	if c.valid && c.bookmarksRev == m.bookmarksRev && c.recentRev == m.recentRev && c.drivesRev == m.drivesRev &&
+		c.nBookmarks == len(m.bookmarks) && c.nRecent == len(m.recent) && c.nDrives == len(m.drives) &&
+		c.filter == m.placeFilter && c.query == q && c.bucket == bucket {
+		return c
+	}
+	c.valid = true
+	c.bookmarksRev = m.bookmarksRev
+	c.recentRev = m.recentRev
+	c.drivesRev = m.drivesRev
+	c.nBookmarks = len(m.bookmarks)
+	c.nRecent = len(m.recent)
+	c.nDrives = len(m.drives)
+	c.filter = m.placeFilter
+	c.query = q
+	c.bucket = bucket
+
 	var gf *places.Group
 	switch m.placeFilter {
 	case PlaceFilterBookmarks:
@@ -310,14 +519,74 @@ func (m *Model) visiblePlaces() []places.Place {
 		g := places.GroupDrive
 		gf = &g
 	}
-	return places.Build(m.bookmarks, m.recent, m.drives, gf, m.Query(), func(t time.Time) string {
-		return format.Ago(t, m.now())
+	now := m.now()
+	list := places.Build(m.bookmarks, m.recent, m.drives, gf, q, func(t time.Time) string {
+		return format.Ago(t, now)
 	})
+	c.list = list
+	c.lines = placeLinesFor(list, q, m.placeFilter)
+	return c
 }
 
-// visibleFiles returns the filtered directory entries.
-func (m *Model) visibleFiles() []files.Entry {
-	return files.Filter(m.entries, m.Query())
+func placeLinesFor(items []places.Place, query string, filter PlaceFilter) []listLine {
+	if len(items) == 0 {
+		text := "没有匹配的目录"
+		if strings.TrimSpace(query) == "" && filter == PlaceFilterAll {
+			text = "还没有书签 / 最近访问 / 盘符 · 在文件视图按 b 收藏目录"
+		}
+		return []listLine{{kind: lineGroup, text: text}}
+	}
+	headers := map[places.Group]string{
+		places.GroupBookmark: "书签 · ~/.config/dir-selector/dirs.conf",
+		places.GroupRecent:   "最近 · zoxide / 内置访问记录",
+		places.GroupDrive:    "Windows 盘符 · 由 /mnt 自动发现",
+	}
+	var lines []listLine
+	lastGroup := places.Group(-1)
+	for i, p := range items {
+		if p.Group != lastGroup {
+			lines = append(lines, listLine{kind: lineGroup, text: headers[p.Group]})
+			lastGroup = p.Group
+		}
+		lines = append(lines, listLine{kind: lineItem, item: i})
+	}
+	return lines
+}
+
+// ensureFilesView rebuilds the filtered file list when the directory
+// listing or query changes.
+func (m *Model) ensureFilesView() *filesViewCache {
+	c := &m.filesC
+	q := m.queries[ViewFiles]
+	if c.valid && c.entriesRev == m.entriesRev && c.dir == m.dir && c.nEntries == len(m.entries) && c.query == q {
+		return c
+	}
+	c.valid = true
+	c.entriesRev = m.entriesRev
+	c.dir = m.dir
+	c.nEntries = len(m.entries)
+	c.query = q
+	list := files.Filter(m.entries, q)
+	c.list = list
+	c.lines = fileLinesFor(list, q, m.fileErr)
+	return c
+}
+
+func fileLinesFor(items []files.Entry, query string, fileErr error) []listLine {
+	if len(items) == 0 {
+		if fileErr != nil {
+			return []listLine{{kind: lineGroup, text: "无法读取目录：" + fileErr.Error()}}
+		}
+		if query != "" {
+			return []listLine{{kind: lineGroup, text: "没有匹配的条目"}}
+		}
+		return []listLine{{kind: lineGroup, text: "此目录为空"}}
+	}
+	lines := make([]listLine, 0, len(items))
+	for i := range items {
+		lines = append(lines, listLine{kind: lineItem, item: i})
+	}
+	return lines
 }
 
 func (m *Model) itemCount(v View) int {
@@ -379,115 +648,16 @@ func (m *Model) selectedEntry() (files.Entry, bool) {
 	return list[i], true
 }
 
-// buildListLines converts the active view's data into display lines.
+// buildListLines returns the cached display lines for the active view.
 func (m *Model) buildListLines(v View) []listLine {
 	switch v {
 	case ViewApps:
-		return m.buildAppLines()
+		return m.ensureAppsView().lines
 	case ViewPlaces:
-		return m.buildPlaceLines()
+		return m.ensurePlacesView().lines
 	default:
-		return m.buildFileLines()
+		return m.ensureFilesView().lines
 	}
-}
-
-func (m *Model) buildAppLines() []listLine {
-	items := m.visibleApps()
-	if m.appScanning && len(m.apps) == 0 {
-		lines := []listLine{{kind: lineGroup, text: "正在扫描程序（Linux .desktop / bin · Windows 开始菜单 / PATH）…"}}
-		for i := 0; i < 4; i++ {
-			lines = append(lines, listLine{kind: lineSkeleton, text: "▓▓▓▓▓▓▓▓░░░░░░░░░░░░"})
-		}
-		return lines
-	}
-	if len(items) == 0 {
-		text := "没有匹配的程序"
-		if len(m.apps) == 0 {
-			text = "没有发现可启动的程序"
-		}
-		return []listLine{{kind: lineGroup, text: text}}
-	}
-	now := m.now()
-	var used, rest []int
-	for i, a := range items {
-		if e := m.usage[a.UsageKey()]; e.Count > 0 {
-			_ = now
-			used = append(used, i)
-		} else {
-			rest = append(rest, i)
-		}
-	}
-	var lines []listLine
-	if len(used) > 0 {
-		lines = append(lines, listLine{kind: lineGroup, text: fmt.Sprintf("常用 · %d 项", len(used))})
-		for _, i := range used {
-			lines = append(lines, listLine{kind: lineItem, item: i})
-		}
-		if len(rest) > 0 {
-			label := "全部来源"
-			if m.appFilter != AppFilterAll {
-				label = m.appFilter.Label()
-			}
-			lines = append(lines, listLine{kind: lineGroup, text: fmt.Sprintf("%s · %d 项", label, len(rest))})
-			for _, i := range rest {
-				lines = append(lines, listLine{kind: lineItem, item: i})
-			}
-		}
-		return lines
-	}
-	label := "全部来源"
-	if m.appFilter != AppFilterAll {
-		label = m.appFilter.Label()
-	}
-	lines = append(lines, listLine{kind: lineGroup, text: fmt.Sprintf("%s · %d 项", label, len(items))})
-	for i := range items {
-		lines = append(lines, listLine{kind: lineItem, item: i})
-	}
-	return lines
-}
-
-func (m *Model) buildPlaceLines() []listLine {
-	items := m.visiblePlaces()
-	if len(items) == 0 {
-		text := "没有匹配的目录"
-		if strings.TrimSpace(m.Query()) == "" && m.placeFilter == PlaceFilterAll {
-			text = "还没有书签 / 最近访问 / 盘符 · 在文件视图按 b 收藏目录"
-		}
-		return []listLine{{kind: lineGroup, text: text}}
-	}
-	headers := map[places.Group]string{
-		places.GroupBookmark: "书签 · ~/.config/dir-selector/dirs.conf",
-		places.GroupRecent:   "最近 · zoxide / 内置访问记录",
-		places.GroupDrive:    "Windows 盘符 · 由 /mnt 自动发现",
-	}
-	var lines []listLine
-	lastGroup := places.Group(-1)
-	for i, p := range items {
-		if p.Group != lastGroup {
-			lines = append(lines, listLine{kind: lineGroup, text: headers[p.Group]})
-			lastGroup = p.Group
-		}
-		lines = append(lines, listLine{kind: lineItem, item: i})
-	}
-	return lines
-}
-
-func (m *Model) buildFileLines() []listLine {
-	items := m.visibleFiles()
-	if len(items) == 0 {
-		if m.fileErr != nil {
-			return []listLine{{kind: lineGroup, text: "无法读取目录：" + m.fileErr.Error()}}
-		}
-		if m.Query() != "" {
-			return []listLine{{kind: lineGroup, text: "没有匹配的条目"}}
-		}
-		return []listLine{{kind: lineGroup, text: "此目录为空"}}
-	}
-	lines := make([]listLine, 0, len(items))
-	for i := range items {
-		lines = append(lines, listLine{kind: lineItem, item: i})
-	}
-	return lines
 }
 
 // itemKey returns a stable identity string for double-click detection.
@@ -532,71 +702,140 @@ func (m *Model) selectionKey() string {
 	return "none"
 }
 
-// refreshPreview recomputes the cached preview when the selection changed.
+// refreshPreview records that the selection or data changed. It performs no
+// I/O: Update schedules a debounced load (ensurePreviewScheduled) and the
+// returned tea.Cmd does the reading off the UI goroutine.
 func (m *Model) refreshPreview() {
-	key := m.selectionKey()
-	if key != m.previewKey {
-		m.preview = m.computePreview()
-		m.previewKey = key
+	m.previewGen++
+	if m.selectionKey() != m.previewKey {
 		m.previewScroll = 0
 	}
 }
 
-func (m *Model) computePreview() files.Preview {
-	switch m.view {
-	case ViewPlaces:
-		p, ok := m.selectedPlace()
-		if !ok {
-			return files.Preview{Kind: files.PreviewEmpty, Message: "未选择目录"}
-		}
-		return m.dirPreview(p.Path, filepath.Base(p.Path), false)
-	case ViewFiles:
-		e, ok := m.selectedEntry()
-		if !ok {
-			return files.Preview{Kind: files.PreviewEmpty, Message: "未选择条目"}
-		}
-		if e.IsParent {
-			p := m.dirPreview(e.Path, "..", true)
-			return p
-		}
-		if e.IsDir {
-			return m.dirPreview(e.Path, e.Name, false)
-		}
-		return files.PreviewEntry(e)
+// invalidatePreview drops the cached previews and marks the current
+// selection as unloaded (used by refresh / directory navigation).
+func (m *Model) invalidatePreview() {
+	if len(m.previewCache) > 0 {
+		m.previewCache = map[string]previewEntry{}
 	}
-	return files.Preview{}
+	m.preview = files.Preview{}
+	m.previewKey = ""
+	m.previewWin = ""
+	m.previewScroll = 0
+	m.previewPendingGen = 0
+	m.refreshPreview()
 }
 
-func (m *Model) dirPreview(path, name string, parent bool) files.Preview {
-	st, ok := m.statsCache[path]
-	if !ok {
-		st = files.StatDir(path, files.MaxDirTop)
-		m.statsCache[path] = st
+// ensurePreviewScheduled returns a debounce tick when the current selection
+// needs a preview and no timer/load is already pending for it. Apps previews
+// are pure (no I/O), so they are rendered synchronously and need no timer.
+func (m *Model) ensurePreviewScheduled() tea.Cmd {
+	if m.view == ViewApps {
+		return nil
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return files.Preview{Kind: files.PreviewError, Path: path, Name: name, Message: err.Error()}
+	if m.selectionKey() == m.previewKey {
+		return nil
 	}
+	if m.previewPendingGen == m.previewGen {
+		return nil
+	}
+	gen := m.previewGen
+	m.previewPendingGen = gen
+	return m.opts.PreviewTick(gen)
+}
+
+// loadedPreview returns the preview only when it belongs to key; it never
+// touches the filesystem.
+func (m *Model) loadedPreview(key string) (files.Preview, bool) {
+	if m.previewKey == key {
+		return m.preview, true
+	}
+	return files.Preview{}, false
+}
+
+func (m *Model) applyPreview(key string, e previewEntry) {
+	m.preview = e.preview
+	m.previewKey = key
+	m.previewWin = e.winPath
+	m.previewScroll = 0
+}
+
+// buildDirPreview constructs a directory preview from an injected stat
+// function. Called only from previewLoadCmd.
+func buildDirPreview(statDir func(string, int) files.DirStats, path, name string, parent bool) files.Preview {
+	st := statDir(path, files.MaxDirTop)
 	p := files.Preview{
 		Kind:     files.PreviewDir,
 		Path:     path,
 		Name:     name,
 		IsDir:    true,
 		IsParent: parent,
-		Size:     info.Size(),
-		ModTime:  info.ModTime(),
-		Mode:     info.Mode().String(),
 		Dir:      st,
+	}
+	if parent {
+		p.Name = ".."
 	}
 	if st.Err != nil {
 		p.Kind = files.PreviewError
 		p.Message = st.Err.Error()
+		return p
+	}
+	if info, err := os.Stat(path); err == nil {
+		p.Size = info.Size()
+		p.ModTime = info.ModTime()
+		p.Mode = info.Mode().String()
 	}
 	return p
 }
 
+// previewLoadCmd returns a tea.Cmd that loads the preview for the current
+// selection off the UI goroutine. The selection is snapshotted at call time
+// and the result is tagged with gen so stale results are discarded.
+func (m *Model) previewLoadCmd(gen int, key string) tea.Cmd {
+	statDir := m.opts.StatDir
+	loadFile := m.opts.LoadFilePreview
+	switch m.view {
+	case ViewFiles:
+		e, ok := m.selectedEntry()
+		if !ok || "file:"+e.Path != key {
+			return nil
+		}
+		return func() tea.Msg {
+			var p files.Preview
+			if e.IsDir || e.IsParent {
+				p = buildDirPreview(statDir, e.Path, e.Name, e.IsParent)
+			} else {
+				p = loadFile(e)
+			}
+			return previewLoadedMsg{gen: gen, key: key, preview: p}
+		}
+	case ViewPlaces:
+		p, ok := m.selectedPlace()
+		if !ok || "place:"+p.Path != key {
+			return nil
+		}
+		client := m.opts.Win
+		return func() tea.Msg {
+			pv := buildDirPreview(statDir, p.Path, filepath.Base(p.Path), false)
+			winPath := ""
+			if w, ok := win.MountToDrive(p.Path); ok {
+				winPath = w
+			} else if client != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				if w, err := client.WinPath(ctx, p.Path); err == nil {
+					winPath = w
+				}
+				cancel()
+			}
+			return previewLoadedMsg{gen: gen, key: key, path: p.Path, preview: pv, winPath: winPath}
+		}
+	}
+	return nil
+}
+
 func (m *Model) rebuildRecent() {
 	m.recent = places.MergeRecent(m.recentZox, m.visits, 15)
+	m.recentRev++
 }
 
 func (m *Model) reloadBookmarks() {
@@ -605,6 +844,7 @@ func (m *Model) reloadBookmarks() {
 		list = nil
 	}
 	m.bookmarks = list
+	m.bookmarksRev++
 }
 
 func (m *Model) loadRules() {
@@ -618,38 +858,98 @@ func (m *Model) loadRules() {
 
 func (m *Model) reapplyExtras() {
 	m.apps = apps.ApplyExtras(m.apps, m.rules)
+	m.appsRev++
 	m.refreshPreview()
 }
 
-func (m *Model) updateDirWin() {
-	m.dirWin = m.winPathOf(m.dir)
+// initDirWin seeds the breadcrumb Windows-path hint from the pure /mnt
+// mapping cache; other paths are filled in by winPathCmd from Init.
+func (m *Model) initDirWin() {
+	m.dirWin = ""
+	if w, ok := win.MountToDrive(m.dir); ok {
+		m.dirWin = w
+		m.pathWinCache[m.dir] = w
+		return
+	}
+	if w, ok := m.pathWinCache[m.dir]; ok {
+		m.dirWin = w
+	}
 }
 
-// winPathOf converts a WSL path to a Windows path and caches the result for
-// the lifetime of the process (render must never spawn subprocesses).
-func (m *Model) winPathOf(path string) string {
-	if path == "" {
-		return ""
+// afterDirChanged updates the breadcrumb hint after navigation: /mnt paths
+// are mapped without I/O, cached paths are reused, and anything else is
+// resolved by an async winPathCmd.
+func (m *Model) afterDirChanged(abs string) tea.Cmd {
+	m.dirWin = ""
+	if w, ok := win.MountToDrive(abs); ok {
+		m.dirWin = w
+		m.pathWinCache[abs] = w
+		return nil
 	}
-	if w, ok := m.pathWinCache[path]; ok {
-		return w
+	if w, ok := m.pathWinCache[abs]; ok {
+		m.dirWin = w
+		return nil
+	}
+	return m.winPathCmd(abs)
+}
+
+// winPathCmd resolves a WSL path to its Windows form off the UI goroutine.
+func (m *Model) winPathCmd(path string) tea.Cmd {
+	if path == "" {
+		return nil
 	}
 	if w, ok := win.MountToDrive(path); ok {
-		m.pathWinCache[path] = w
-		return w
+		return func() tea.Msg { return winPathMsg{path: path, win: w} }
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	w, err := m.opts.Win.WinPath(ctx, path)
-	if err != nil {
-		w = ""
+	client := m.opts.Win
+	return func() tea.Msg {
+		if client == nil {
+			return winPathMsg{path: path}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		w, err := client.WinPath(ctx, path)
+		if err != nil {
+			w = ""
+		}
+		return winPathMsg{path: path, win: w}
 	}
-	m.pathWinCache[path] = w
-	return w
 }
 
-// Update implements tea.Model.
+// batchCmds combines commands, dropping nils, and avoids tea.Batch overhead
+// for the common zero/one command cases.
+func batchCmds(cmds ...tea.Cmd) tea.Cmd {
+	var out []tea.Cmd
+	for _, c := range cmds {
+		if c != nil {
+			out = append(out, c)
+		}
+	}
+	switch len(out) {
+	case 0:
+		return nil
+	case 1:
+		return out[0]
+	default:
+		return tea.Batch(out...)
+	}
+}
+
+// Update implements tea.Model. It runs the message handler and then, when
+// the active selection has no loaded preview yet, arms a single debounce
+// timer. The timer only does bookkeeping; the actual preview read happens in
+// a tea.Cmd returned from previewDueMsg.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	model, cmd := m.update(msg)
+	if !m.quitCalled {
+		if tick := m.ensurePreviewScheduled(); tick != nil {
+			cmd = batchCmds(cmd, tick)
+		}
+	}
+	return model, cmd
+}
+
+func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.SetSize(msg.Width, msg.Height)
@@ -662,6 +962,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.appScanning = false
 		if msg.err == nil {
 			m.apps = apps.ApplyExtras(msg.apps, m.rules)
+			m.appsRev++
 			m.appCacheAt = msg.at
 			m.clampCursor()
 			m.refreshPreview()
@@ -675,6 +976,53 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rebuildRecent()
 		m.clampCursor()
 		m.refreshPreview()
+		return m, nil
+	case previewDueMsg:
+		// Stale debounce timers are dropped; the Update wrapper schedules a
+		// fresh tick for the latest generation.
+		if msg.gen != m.previewGen {
+			if m.previewPendingGen == msg.gen {
+				m.previewPendingGen = 0
+			}
+			return m, nil
+		}
+		key := m.selectionKey()
+		if m.view == ViewApps || key == m.previewKey {
+			m.previewPendingGen = 0
+			return m, nil
+		}
+		if cached, ok := m.previewCache[key]; ok {
+			m.applyPreview(key, cached)
+			m.previewPendingGen = 0
+			return m, nil
+		}
+		m.previewPendingGen = msg.gen
+		return m, m.previewLoadCmd(msg.gen, key)
+	case previewLoadedMsg:
+		if msg.gen == m.previewGen && msg.key == m.selectionKey() && m.view != ViewApps {
+			e := previewEntry{preview: msg.preview, winPath: msg.winPath}
+			if len(m.previewCache) >= previewCacheLimit {
+				m.previewCache = map[string]previewEntry{}
+			}
+			m.previewCache[msg.key] = e
+			if msg.path != "" && msg.winPath != "" {
+				m.pathWinCache[msg.path] = msg.winPath
+			}
+			m.applyPreview(msg.key, e)
+			m.previewPendingGen = 0
+			return m, nil
+		}
+		if m.previewPendingGen == msg.gen {
+			m.previewPendingGen = 0
+		}
+		return m, nil
+	case winPathMsg:
+		if msg.win != "" {
+			m.pathWinCache[msg.path] = msg.win
+		}
+		if msg.path == m.dir {
+			m.dirWin = msg.win
+		}
 		return m, nil
 	case toastExpireMsg:
 		if m.toast != nil && m.toast.id == msg.id {
@@ -1017,6 +1365,10 @@ func (m *Model) handleRune(r rune) (tea.Model, tea.Cmd) {
 			return m, m.setToast("隐藏文件："+state, ToastInfo)
 		}
 		return m, nil
+	case 'X':
+		if m.view == ViewApps {
+			return m, m.toggleShowWinExe()
+		}
 	case 'L':
 		if m.view == ViewApps {
 			return m, m.toggleAppFilter(AppFilterLinux)
@@ -1127,6 +1479,22 @@ func (m *Model) toggleAppFilter(f AppFilter) tea.Cmd {
 	m.clampCursor()
 	m.refreshPreview()
 	return nil
+}
+
+// toggleShowWinExe toggles Windows PATH .exe entries in the Apps view. They
+// are hidden by default because the list is dominated by system/helper tools;
+// discovery and caching stay intact so the toggle is instant.
+func (m *Model) toggleShowWinExe() tea.Cmd {
+	m.showWinExe = !m.showWinExe
+	m.cursor[ViewApps] = 0
+	m.scroll[ViewApps] = 0
+	m.clampCursor()
+	m.refreshPreview()
+	state := "隐藏"
+	if m.showWinExe {
+		state = "显示"
+	}
+	return m.setToast("Windows PATH exe："+state, ToastInfo)
 }
 
 func (m *Model) togglePlaceFilter(f PlaceFilter) tea.Cmd {

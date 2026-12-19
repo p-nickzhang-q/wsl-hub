@@ -2,7 +2,7 @@
 
 给 WSL 用的终端 TUI 工作台 —— 一个二进制、三个视图：
 
-- **启动台**：启动 Linux `.desktop` / 用户 bin / Windows 开始菜单 `.lnk` / Windows PATH `.exe`，带 frecency 排序、筛选、额外参数（兼容 `rs` 的 `config.conf`）。
+- **启动台**：启动 Linux `.desktop` / 用户 bin / Windows 开始菜单 `.lnk`（已过滤安装器/帮助/更新器等噪音），Windows PATH `.exe` 默认隐藏、按 `X` 显示；带 frecency 排序、筛选、额外参数（兼容 `rs` 的 `config.conf`）。
 - **目录**：书签（兼容 `ds` 的 `dirs.conf`）+ 最近访问（zoxide / 内置记录）+ Windows 盘符，退出后 shell 自动 `cd`。
 - **文件**：只读文件浏览 + 文本预览，随时把目录 / 文件交给 Windows 资源管理器、Windows 默认程序或剪贴板。
 
@@ -10,7 +10,7 @@
 
 ```
  ◆ wsl-hub   1 启动台   2 目录   3 文件   ? 帮助                    Ubuntu-24.04 · WSL2
- ⌕ 搜索程序…                                       全部  Linux  Windows  CLI  GUI
+ ⌕ 搜索程序…                                 全部  Linux  Windows  CLI  GUI  EXE
   常用 · 3 项                                    │ ◆ Visual Studio Code GUI LNX
 ▌▸ Visual Studio Code GUI LNX  ~/.local/share…  │ 类型      GUI · Linux 应用
  ▸ Windows Terminal GUI WIN    Start Menu       │ 命令      code --unity-launch
@@ -83,6 +83,7 @@ wh --dir /mnt/d/Android/Projects
 | `Enter` | 启动选中程序（Linux GUI/Windows 后台拉起；Linux CLI 前台接管终端，退出后回到 TUI） |
 | `L` / `W` | 只看 Linux / Windows（再按一次取消） |
 | `G` / `C` | 只看 GUI / CLI（再按一次取消） |
+| `X` | 显示 / 隐藏 Windows PATH `.exe` 条目（默认隐藏，对应筛选行 `EXE` 徽标） |
 | `e` | 在 `$EDITOR` 中编辑 `config.conf` 里该程序的额外参数（不存在时追加 `命令名=` 模板） |
 | `r` | 重新扫描并刷新缓存 |
 
@@ -126,7 +127,7 @@ wh --dir /mnt/d/Android/Projects
 | 单击列表行 | 选中该行并刷新右侧预览（同 `↑↓` / `j k`） |
 | 双击列表行 | 执行默认动作：启动程序 / 进入目录 / 打开文件（同 `Enter`；同一行 400ms 内两次） |
 | 单击顶部页签 | 切换 `1 启动台` / `2 目录` / `3 文件` / `? 帮助` |
-| 单击筛选徽标 | 切换过滤（启动台：全部/Linux/Windows/CLI/GUI；目录：全部/书签/最近/盘符）；点当前激活的回到「全部」 |
+| 单击筛选徽标 | 切换过滤（启动台：全部/Linux/Windows/CLI/GUI + `EXE` 开关；目录：全部/书签/最近/盘符）；点当前激活的回到「全部」 |
 | 单击面包屑（文件视图） | 跳到该级目录 |
 | 单击预览区按钮 | 执行对应动作（启动 / 打开位置 / 编辑参数 / 进入 / 资源管理器 / 收藏 / Windows 打开 / 复制路径） |
 | 滚轮 | 指针在预览区 → 滚动预览文本；否则滚动列表（每次 3 行） |
@@ -160,7 +161,7 @@ wh --dir /mnt/d/Android/Projects
 | `~/.config/run-selector/config.conf` | 兼容 `rs`：`程序=额外参数`，程序名匹配显示名或命令 basename（不区分大小写），`#` 注释。启动时追加到参数末尾，`e` 可直接编辑。 |
 | `~/.config/dir-selector/dirs.conf` | 兼容 `ds`：`名称\|路径`，`#` 注释，支持 `~`、`$HOME`、`${HOME}`。`b` / `d` 在界面内增删并保留注释。 |
 | `~/.config/wsl-hub/config.json` | 可选：`{"mouse": false}` 关闭鼠标（等价 `--no-mouse`）。 |
-| `~/.cache/wsl-hub/apps.json` | 程序列表缓存，24h TTL。有缓存先秒开；过期/缺失时在后台扫描（`tea.Cmd`），完成后合并并回写缓存。 |
+| `~/.cache/wsl-hub/apps.json` | 程序列表缓存（带 schema 版本，当前 v2），24h TTL。有缓存先秒开；过期/缺失/旧版本时在后台扫描（`tea.Cmd`），完成后合并并回写缓存。 |
 | `~/.cache/wsl-hub/usage.json` | 启动次数与最近启动时间（frecency 排序 + 预览显示）。 |
 | `~/.cache/wsl-hub/visits.json` | 内置目录访问记录（补充 zoxide）。 |
 | `~/.cache/wsl-hub/launch.log` | 最近一次后台启动的 stdout/stderr（失败 toast 取末尾几行）。 |
@@ -169,8 +170,8 @@ wh --dir /mnt/d/Android/Projects
 
 - Linux `.desktop`：`~/.local/share/applications`、`~/.local/share/flatpak/exports/share/applications`、`/usr/local/share/applications`、`/usr/share/applications`、`/var/lib/flatpak/exports/share/applications`。跳过 `NoDisplay` / `Hidden` / 非 `Application`；解析 `Exec` 字段码（`%f %F %u %U %i %c %k …`）；`Terminal=true` 记为 CLI，否则 GUI。
 - 用户 CLI bin：`~/.local/bin`、`~/bin`、`~/go/bin`、`~/.cargo/bin`、`~/.npm-global/bin`、`~/.opencode/bin`（只收可执行普通文件）。
-- Windows 开始菜单：`/mnt/c/ProgramData/Microsoft/Windows/Start Menu/Programs` 与 `/mnt/c/Users/*/AppData/Roaming/Microsoft/Windows/Start Menu/Programs`，一次性 batched PowerShell + `WScript.Shell` 解析所有 `.lnk` 目标（超时 6s），过滤卸载程序，跳过无目标的 UWP 快捷方式。
-- Windows PATH：`cmd.exe /c echo %PATH%`，按 `;` 拆分，盘符映射到 `/mnt/<drive>`，只保留存在的目录里的 `.exe`。
+- Windows 开始菜单：`/mnt/c/ProgramData/Microsoft/Windows/Start Menu/Programs` 与 `/mnt/c/Users/*/AppData/Roaming/Microsoft/Windows/Start Menu/Programs`，一次性 batched PowerShell + `WScript.Shell` 解析所有 `.lnk` 目标（超时 6s）。**策展规则**：跳过目标缺失的快捷方式（`/mnt/c` 下不存在）、非可执行文档目标（`.txt/.md/.pdf/.chm/.html/.url/.doc*` 等），过滤名字/目标含卸载、README/帮助/文档、网站/URL/链接、更新/升级、安装程序/setup、修复、许可、release notes、反馈等关键词的维护类条目，并按目标（不区分大小写）去重、保留更短/更友好的名字；无目标的 UWP 快捷方式跳过。真实环境实测：198 条 `.lnk` → 115 条（5 条目标缺失 + 78 条噪音/重复）。
+- Windows PATH：`cmd.exe /c echo %PATH%`，按 `;` 拆分，盘符映射到 `/mnt/<drive>`，只保留存在的目录里的 `.exe`。这些 `.exe` 仍会被扫描并缓存，但**默认不显示**在启动台；按 `X` 或点击筛选行 `EXE` 徽标才显示（默认 `全部` 与 `Windows` 过滤都只含开始菜单应用）。默认列表：84 个 Linux 应用 + 115 个 Windows 开始菜单应用 = 199 项；打开 `EXE` 后再加 504 项（共 703）。
 
 所有外部命令都走 `internal/execx.Runner` 接口（单测注入 `Fake`）；非 WSL / 没有 `/mnt/c` / 没有 `cmd.exe`、`powershell.exe` 时 Windows 发现自动降级为空，不影响 Linux 部分。
 
@@ -182,6 +183,8 @@ wh --dir /mnt/d/Android/Projects
 - 目录大小 / 递归统计不做；单目录最多列 2000 项、前 800 项带 size/mtime 元数据（`/mnt/c` 性能考虑）。
 - 预览只读前 40 行 / 64KB；NUL 字节判定二进制；无图片、PDF、压缩包预览。
 - Windows 开始菜单不解析 UWP/Store 应用；不处理 `.url` / `.bat` 等非 `.lnk`/`.exe`。
+- Windows PATH `.exe` 默认隐藏（数量多且多为系统工具/别名）；需要时按 `X` 显示，用搜索定位。策展是关键词 + 目标存在性规则，可能误隐藏名字含 Help/Update 等词的冷门工具（可在 `internal/apps/curate.go` 调整关键词）。
+- 预览为异步去抖加载（80ms，按代数丢弃过期结果），快速移动时预览区短暂显示「载入预览…」；选中行高亮即时更新，不等待预览。
 - `Ctrl+Enter` 依赖终端协议（见上），请优先用 `Alt+Enter` 或鼠标按钮。
 - 帮助层在 80×24 为两栏、≥100 列三栏、<60 列一栏，极窄终端会截断说明文字。
 - 终端 < 50×12 时只显示「终端窗口太小」提示（`q` 仍可退出并写 `--cwd-file`）。
@@ -202,11 +205,11 @@ wh --dir /mnt/d/Android/Projects
 ```
 cmd/wh/main.go            入口：flag、config、Bubble Tea Program（AltScreen + 可选 MouseCellMotion）
 internal/config           config.json、run-selector config.conf、dir-selector dirs.conf、路径展开 / shell 分词
-internal/apps             .desktop / bin / Windows 发现、缓存、frecency、额外参数匹配
+internal/apps             .desktop / bin / Windows 发现、Windows 列表策展（curate.go）、缓存、frecency、额外参数匹配
 internal/places           书签 / 最近（zoxide + visits）/ 盘符 → Places 列表
 internal/files            目录列表（不递归）、文本 / 二进制预览、目录摘要
 internal/win              wslpath、/mnt 映射、explorer、剪贴板、Windows 默认打开、.lnk / PATH .exe 扫描
-internal/ui               Bubble Tea Model：Update（键鼠）、View（渲染）、layout/hit rects、主题、帮助
+internal/ui               Bubble Tea Model：Update（键鼠）、异步预览调度/缓存、派生列表缓存、View（纯渲染）、layout/hit rects、主题、帮助
 internal/execx            Runner 接口 + 真实实现 + 测试用 Fake
 internal/proc             后台进程启动（setsid）、launch.log、退出码描述
 internal/cache            JSON 缓存读写（原子写）
@@ -216,7 +219,11 @@ shell/wh.sh               wh 函数 + wslh 别名（--cwd-file → cd）
 
 **扩展点（v0.2 文件操作）**：文件视图的动作集中在 `internal/ui/actions.go`（`defaultAction`、`runButton`、`reloadFiles`），文件系统操作集中在 `internal/files`；确认框复用 `Model.confirm`（`internal/ui/render.go` 的 `renderModal` 与 `confirmDelete`）。新增写操作只要在 `internal/files` 提供函数、在 `actions.go` 绑定按键 / 按钮、在 `renderModal` 增加确认类型即可，布局与鼠标命中会自动跟随。
 
+## 性能
+
+上下移动（`j/k`、方向键、滚轮）不阻塞、不做同步 I/O：派生列表按 revision 缓存（不再每帧排序/过滤），预览在 `tea.Cmd` 中异步加载并去抖 80ms（`previewGen` 代数校验丢弃过期结果，快速连按只加载最终选中项）。1000 条程序列表下 `Update+View` 从 **161 ms** 降到 **1.4 ms**，`/mnt/c` 上文件移动从 **2.38 ms** 降到 **0.81 ms**。详细根因、profile 证据、前后基准数据与回归测试见 [`docs/performance.md`](docs/performance.md)；基准用 `go test -run '^$' -bench . ./internal/ui` 运行。
+
 ## 开发说明
 
 - 测试不需要 WSL：`win.Client`、`execx.Runner`、`StartBackground`、`ExecProcess`、时钟都可注入；`internal/apps/integration_test.go` 的真实扫描由 `WH_INTEGRATION=1` 控制。
-- `go test ./...` 覆盖：`.desktop` 解析与字段码、`config.conf` / `dirs.conf` 解析与增删、Windows PATH → `/mnt` 转换、`wslpath` / `\wsl.localhost` 回退、剪贴板工具回退、预览二进制检测与截断、frecency 排序、缓存 TTL、键位 / 筛选 / 页签状态、鼠标命中矩形 / 双击时间窗 / 滚轮目标 / 右键无动作 / 面包屑 / 预览按钮、`--cwd-file` 退出写入、CLI 启动走 `ExecProcess` 且不退出 TUI 等。
+- `go test ./...` 覆盖：`.desktop` 解析与字段码、`config.conf` / `dirs.conf` 解析与增删、Windows PATH → `/mnt` 转换、`wslpath` / `\wsl.localhost` 回退、剪贴板工具回退、预览二进制检测与截断、frecency 排序、缓存 TTL、键位 / 筛选 / 页签状态、鼠标命中矩形 / 双击时间窗 / 滚轮目标 / 右键无动作 / 面包屑 / 预览按钮、`--cwd-file` 退出写入、CLI 启动走 `ExecProcess` 且不退出 TUI、异步去抖预览 / 过期结果丢弃 / View 零 I/O、Windows 列表策展与 `X` 开关（默认隐藏 PATH exe）等。

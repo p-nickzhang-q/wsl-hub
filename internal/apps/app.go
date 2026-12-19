@@ -63,6 +63,7 @@ type App struct {
 	SourcePath string   `json:"source_path"` // source file/dir in WSL for "打开位置"
 	WinPath    string   `json:"win_path,omitempty"`
 	Target     string   `json:"target,omitempty"`
+	WinExe     bool     `json:"win_exe,omitempty"` // discovered from Windows PATH (%PATH%)
 
 	// Filled in from run-selector config.conf; not persisted differently.
 	ExtraArgs string   `json:"extra_args,omitempty"`
@@ -407,10 +408,12 @@ func (s *Scanner) ScanWindows(ctx context.Context) []App {
 			Kind:       KindWindows,
 			Type:       TypeGUI,
 			WinPath:    e.WinPath,
+			WinExe:     true,
 			Source:     "Windows PATH",
 			SourcePath: e.WSLPath,
 		})
 	}
+	out = CurateWindowsApps(out)
 	sort.SliceStable(out, func(i, j int) bool {
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
 	})
@@ -429,13 +432,14 @@ const CacheTTL = 24 * time.Hour
 
 // Cache is the on-disk ~/.cache/wsl-hub/apps.json payload.
 type Cache struct {
+	Version   int       `json:"version,omitempty"`
 	ScannedAt time.Time `json:"scanned_at"`
 	Apps      []App     `json:"apps"`
 }
 
 // Fresh reports whether the cache can be used without rescanning.
 func (c *Cache) Fresh(now time.Time) bool {
-	if c == nil || c.ScannedAt.IsZero() {
+	if c == nil || c.ScannedAt.IsZero() || c.Version != CacheVersion {
 		return false
 	}
 	age := now.Sub(c.ScannedAt)

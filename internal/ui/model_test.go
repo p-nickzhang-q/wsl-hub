@@ -26,7 +26,7 @@ type bgCall struct {
 }
 
 type testHarness struct {
-	t     *testing.T
+	t     testing.TB
 	m     *Model
 	fake  *execx.Fake
 	now   time.Time
@@ -34,16 +34,18 @@ type testHarness struct {
 	dir   string
 	paths config.Paths
 
-	bgCalls     []bgCall
-	bgErr       error
-	bgStartErr  error
-	bgWriteLog  string
-	execCalls   []*exec.Cmd
-	execCb      func(error) tea.Msg
-	scannerDirs [2][]string
+	bgCalls          []bgCall
+	bgErr            error
+	bgStartErr       error
+	bgWriteLog       string
+	execCalls        []*exec.Cmd
+	execCb           func(error) tea.Msg
+	scannerDirs      [2][]string
+	statDirCalls     int
+	loadPreviewCalls int
 }
 
-func newHarness(t *testing.T, mutate ...func(*Options)) *testHarness {
+func newHarness(t testing.TB, mutate ...func(*Options)) *testHarness {
 	t.Helper()
 	home := t.TempDir()
 	work := filepath.Join(home, "develop", "kura")
@@ -127,9 +129,18 @@ func newHarness(t *testing.T, mutate ...func(*Options)) *testHarness {
 			h.execCb = cb
 			return nil
 		},
-		Editor:     "vi",
-		InitialDir: work,
-		Distro:     "Ubuntu-24.04 · WSL2",
+		Editor:      "vi",
+		InitialDir:  work,
+		Distro:      "Ubuntu-24.04 · WSL2",
+		PreviewTick: func(int) tea.Cmd { return nil }, // tests drive previewDueMsg via settlePreview
+		StatDir: func(path string, top int) files.DirStats {
+			h.statDirCalls++
+			return files.StatDir(path, top)
+		},
+		LoadFilePreview: func(e files.Entry) files.Preview {
+			h.loadPreviewCalls++
+			return files.PreviewEntry(e)
+		},
 	}
 	for _, fn := range mutate {
 		fn(&opts)
@@ -184,6 +195,54 @@ func (h *testHarness) run(cmd tea.Cmd) tea.Msg {
 	return cmd()
 }
 
+// settlePreview drives the debounced async preview loading to completion
+// without waiting for real timers: it fires the pending previewDueMsg and
+// runs the previewLoadCmd it returns (feeding the result back into Update).
+func (h *testHarness) settlePreview() {
+	h.t.Helper()
+	if h.m.view == ViewApps {
+		return
+	}
+	for i := 0; i < 8; i++ {
+		if h.m.selectionKey() == h.m.previewKey {
+			return
+		}
+		if h.m.previewPendingGen != h.m.previewGen {
+			_ = h.m.ensurePreviewScheduled()
+		}
+		if h.m.previewPendingGen == 0 {
+			return
+		}
+		gen := h.m.previewPendingGen
+		stale := gen != h.m.previewGen
+		_, cmd := h.m.Update(previewDueMsg{gen: gen})
+		h.syncFrame()
+		if stale {
+			continue
+		}
+		if h.m.selectionKey() == h.m.previewKey || cmd == nil {
+			return
+		}
+		msg := cmd()
+		if msg == nil {
+			continue
+		}
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range batch {
+				if c == nil {
+					continue
+				}
+				if out := c(); out != nil {
+					h.m.Update(out)
+				}
+			}
+		} else {
+			h.m.Update(msg)
+		}
+		h.syncFrame()
+	}
+}
+
 func (h *testHarness) setApps() {
 	h.t.Helper()
 	h.m.apps = []apps.App{
@@ -195,6 +254,7 @@ func (h *testHarness) setApps() {
 		{
 			ID: "win:wt.lnk", Name: "Windows Terminal", Kind: apps.KindWindows, Type: apps.TypeGUI,
 			WinPath: `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Windows Terminal.lnk`,
+			Target:  `C:\Windows\wt.exe`,
 			Source:  "Start Menu", SourcePath: "/mnt/c/ProgramData/Microsoft/Windows/Start Menu/Programs/Windows Terminal.lnk",
 		},
 		{
@@ -204,6 +264,7 @@ func (h *testHarness) setApps() {
 	}
 	h.m.appScanning = false
 	h.m.appFilter = AppFilterAll
+	h.m.appsRev++
 	h.m.clampCursor()
 	h.m.refreshPreview()
 	h.syncFrame()
@@ -934,7 +995,8 @@ func TestPlacesEnterRecentAndZoxide(t *testing.T) {
 	if v := h.m.visits[h.home]; v.Count != 1 || !v.Last.Equal(h.now) {
 		t.Errorf("visit = %+v", v)
 	}
-	// The preview for the selected entry was refreshed.
+	// The preview for the selected entry is loaded asynchronously.
+	h.settlePreview()
 	if h.m.previewKey != "file:"+h.m.entries[0].Path {
 		t.Errorf("preview key = %q", h.m.previewKey)
 	}
@@ -1416,16 +1478,19 @@ func TestPreviewBodyRenderingTextAndBinary(t *testing.T) {
 	h.rune('3')
 	h.rune('r')
 	h.selectFile("main.go")
+	h.settlePreview()
 	out := h.view()
 	mustContain(t, out, "package main")
 	mustContain(t, out, "-rw-r--r--")
 	mustContain(t, out, "GO")
 	h.selectFile("blob.bin")
+	h.settlePreview()
 	out = h.view()
 	mustContain(t, out, "二进制")
 	mustContain(t, out, "无法预览")
 	// Dir preview lists top entries.
 	h.selectFile("internal")
+	h.settlePreview()
 	out = h.view()
 	mustContain(t, out, "ui/")
 	mustContain(t, out, "目录预览")

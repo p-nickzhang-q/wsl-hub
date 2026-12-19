@@ -37,6 +37,7 @@ var helpSections = []helpSection{
 			{"Enter", "启动选中程序"},
 			{"L / W", "Linux / Windows"},
 			{"G / C", "GUI / CLI"},
+			{"X", "显示/隐藏 Windows PATH exe"},
 			{"e", "编辑额外启动参数"},
 			{"r", "刷新程序缓存"},
 		},

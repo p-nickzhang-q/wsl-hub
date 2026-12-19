@@ -77,29 +77,54 @@ func (u UsageStore) Score(a App, now time.Time) (float64, UsageEntry) {
 
 // SortApps returns a new slice ordered by frecency: launched apps first
 // (score desc, then last launch, then name), unused apps alphabetically.
+// SortApps returns a new slice ordered by frecency: launched apps first
+// (score desc, then last launch, then name), unused apps alphabetically.
+// Usage keys, scores and lower-cased names are computed once per app so the
+// comparator itself allocates nothing and does no map lookups or case folding.
 func SortApps(list []App, usage UsageStore, now time.Time) []App {
-	out := make([]App, len(list))
-	copy(out, list)
-	sort.SliceStable(out, func(i, j int) bool {
-		si, ei := usage.Score(out[i], now)
-		sj, ej := usage.Score(out[j], now)
-		ui, uj := ei.Count > 0, ej.Count > 0
+	type scored struct {
+		app   App
+		count int
+		last  time.Time
+		score float64
+		name  string
+		id    string
+	}
+	items := make([]scored, len(list))
+	for i, a := range list {
+		key := a.UsageKey()
+		e := usage[key]
+		items[i] = scored{
+			app:   a,
+			count: e.Count,
+			last:  e.Last,
+			score: FrecencyScore(e, now),
+			name:  strings.ToLower(a.Name),
+			id:    a.ID,
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		ei, ej := &items[i], &items[j]
+		ui, uj := ei.count > 0, ej.count > 0
 		if ui != uj {
 			return ui
 		}
 		if ui && uj {
-			if si != sj {
-				return si > sj
+			if ei.score != ej.score {
+				return ei.score > ej.score
 			}
-			if !ei.Last.Equal(ej.Last) {
-				return ei.Last.After(ej.Last)
+			if !ei.last.Equal(ej.last) {
+				return ei.last.After(ej.last)
 			}
 		}
-		ni, nj := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
-		if ni != nj {
-			return ni < nj
+		if ei.name != ej.name {
+			return ei.name < ej.name
 		}
-		return out[i].ID < out[j].ID
+		return ei.id < ej.id
 	})
+	out := make([]App, len(items))
+	for i := range items {
+		out[i] = items[i].app
+	}
 	return out
 }

@@ -147,6 +147,7 @@ func TestStartMenuAndPathExes(t *testing.T) {
 		}
 	}
 	os.WriteFile(filepath.Join(programs, "App.lnk"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(binDir, "app.exe"), []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(binDir, "tool.exe"), []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(binDir, "TOOL2.EXE"), []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(binDir, "readme.txt"), []byte("x"), 0o644)
@@ -159,7 +160,8 @@ func TestStartMenuAndPathExes(t *testing.T) {
 		Respond: func(name string, args []string) (string, error) {
 			switch {
 			case strings.Contains(name, "powershell"):
-				return "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\App.lnk\tC:\\bin\\app.exe\t\r\n", nil
+				return "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\App.lnk\tC:\\bin\\app.exe\t\r\n" +
+					"C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Broken.lnk\tC:\\missing\\gone.exe\t\r\n", nil
 			case strings.Contains(name, "cmd"):
 				return `C:\bin;C:\missing`, nil
 			}
@@ -176,13 +178,13 @@ func TestStartMenuAndPathExes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(links) != 1 || links[0].Name != "App" || links[0].Target != `C:\bin\app.exe` {
-		t.Fatalf("links = %+v", links)
+		t.Fatalf("links = %+v (broken target should be dropped)", links)
 	}
 	exes, err := client.WindowsPATHExes(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(exes) != 2 {
+	if len(exes) != 3 {
 		t.Fatalf("exes = %+v", exes)
 	}
 	names := map[string]bool{}
@@ -195,7 +197,7 @@ func TestStartMenuAndPathExes(t *testing.T) {
 			t.Errorf("win path = %q", e.WinPath)
 		}
 	}
-	if !names["tool"] || !names["TOOL2"] || names["readme"] {
+	if !names["tool"] || !names["TOOL2"] || !names["app"] || names["readme"] {
 		t.Errorf("exe names = %v", names)
 	}
 
@@ -329,6 +331,34 @@ func TestIsUninstaller(t *testing.T) {
 	for _, s := range []string{"Windows Terminal", "Visual Studio Code", "计算器"} {
 		if IsUninstaller(s) {
 			t.Errorf("%q should not be an uninstaller", s)
+		}
+	}
+}
+
+func TestLinkTargetExists(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "mnt", "c", "Windows", "System32")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "notepad.exe"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	client := &Client{Runner: &execx.Fake{Paths: map[string]string{}}, Root: root}
+	cases := []struct {
+		target string
+		want   bool
+	}{
+		{`C:\Windows\System32\notepad.exe`, true},
+		{`C:\Windows\System32\missing.exe`, false},
+		{`%windir%\System32\notepad.exe`, true},
+		{`%WINDIR%\System32\gone.exe`, false},
+		{`\\server\share\app.exe`, true}, // unmappable: kept
+		{`shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App`, true},
+	}
+	for _, c := range cases {
+		if got := client.linkTargetExists(c.target); got != c.want {
+			t.Errorf("linkTargetExists(%q) = %v, want %v", c.target, got, c.want)
 		}
 	}
 }

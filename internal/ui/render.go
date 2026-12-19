@@ -166,6 +166,7 @@ func filterRow(m *Model, w int, g geometry, f *Frame, now time.Time) string {
 			{"appfilter:windows", "Windows", m.appFilter == AppFilterWindows},
 			{"appfilter:cli", "CLI", m.appFilter == AppFilterCLI},
 			{"appfilter:gui", "GUI", m.appFilter == AppFilterGUI},
+			{"appfilter:exe", "EXE", m.showWinExe},
 		}
 	case ViewPlaces:
 		chips = []chipSpec{
@@ -971,13 +972,6 @@ func pLineStyle(ps pStyle, bg lipgloss.Color) lipgloss.Style {
 	}
 }
 
-func (m *Model) previewForRender() files.Preview {
-	if m.selectionKey() == m.previewKey {
-		return m.preview
-	}
-	return m.computePreview()
-}
-
 func (m *Model) buildPreviewPane(g geometry, now time.Time) previewPane {
 	switch m.view {
 	case ViewApps:
@@ -1005,11 +999,26 @@ func (m *Model) appPreview(a apps.App, now time.Time) previewPane {
 	}
 	p.kv = append(p.kv, kvPair{"类型", kind})
 	p.kv = append(p.kv, kvPair{"命令", a.CommandLine()})
-	src := a.SourcePath
-	if src == "" {
-		src = a.Source
+	if a.IsWindows() {
+		label := "Start Menu"
+		if a.WinExe {
+			label = "Windows PATH"
+		}
+		src := label
+		if a.SourcePath != "" {
+			src = label + " · " + a.SourcePath
+		}
+		p.kv = append(p.kv, kvPair{"来源", src})
+		if a.Target != "" {
+			p.kv = append(p.kv, kvPair{"目标", a.Target})
+		}
+	} else {
+		src := a.SourcePath
+		if src == "" {
+			src = a.Source
+		}
+		p.kv = append(p.kv, kvPair{"来源", src})
 	}
-	p.kv = append(p.kv, kvPair{"来源", src})
 	extra := a.ExtraArgs
 	if extra == "" {
 		extra = "—（~/.config/run-selector/config.conf）"
@@ -1022,9 +1031,6 @@ func (m *Model) appPreview(a apps.App, now time.Time) previewPane {
 	}
 	p.kv = append(p.kv, kvPair{"启动", usage})
 	p.kv = append(p.kv, kvPair{"缓存", m.appCountLabel()})
-	if a.IsWindows() && a.Target != "" {
-		p.body = append(p.body, pLine{"目标: " + a.Target, pMuted})
-	}
 	if a.ExecRaw != "" && a.ExecRaw != a.CommandLine() {
 		p.body = append(p.body, pLine{"Exec: " + a.ExecRaw, pDim})
 	}
@@ -1043,16 +1049,26 @@ func (m *Model) placePreview(pl places.Place, now time.Time) previewPane {
 	if _, ok := win.MountToDrive(pl.Path); ok {
 		p.badges = append([]string{"WIN"}, p.badges...)
 	}
-	winPath := m.winPathOf(pl.Path)
+	key := "place:" + pl.Path
+	pv, loaded := m.loadedPreview(key)
+	winPath := ""
+	if loaded {
+		winPath = m.previewWin
+	} else if w, ok := m.pathWinCache[pl.Path]; ok {
+		winPath = w
+	}
 	p.kv = append(p.kv, kvPair{"WSL 路径", pl.Path})
 	if winPath != "" {
 		p.kv = append(p.kv, kvPair{"Windows 路径", winPath})
 	}
-	pv := m.dirPreviewCached(pl.Path, pl.Name)
-	if pv.Kind == files.PreviewError {
-		p.kv = append(p.kv, kvPair{"内容", "无法读取：" + pv.Message})
+	if loaded {
+		if pv.Kind == files.PreviewError {
+			p.kv = append(p.kv, kvPair{"内容", "无法读取：" + pv.Message})
+		} else {
+			p.kv = append(p.kv, kvPair{"内容", pv.Dir.CountLabel()})
+		}
 	} else {
-		p.kv = append(p.kv, kvPair{"内容", pv.Dir.CountLabel()})
+		p.kv = append(p.kv, kvPair{"内容", "载入中…"})
 	}
 	last := "—"
 	if v, ok := m.visits[pl.Path]; ok && !v.Last.IsZero() {
@@ -1061,7 +1077,10 @@ func (m *Model) placePreview(pl places.Place, now time.Time) previewPane {
 		last = format.Ago(pl.Last, now)
 	}
 	p.kv = append(p.kv, kvPair{"最近访问", last})
-	if pv.Kind == files.PreviewDir {
+	switch {
+	case !loaded:
+		p.body = append(p.body, pLine{"载入目录预览…", pDim})
+	case pv.Kind == files.PreviewDir:
 		p.body = append(p.body, pLine{"目录预览", pDim})
 		p.body = append(p.body, dirTopLines(pv)...)
 	}
@@ -1075,20 +1094,6 @@ func (m *Model) placePreview(pl places.Place, now time.Time) previewPane {
 		{"place:explorer", "资源管理器", "Ctrl+Enter", false},
 		{"place:bookmark", "收藏", "b", false},
 	}
-	return p
-}
-
-func (m *Model) dirPreviewCached(path, name string) files.Preview {
-	if st, ok := m.statsCache[path]; ok {
-		p := files.Preview{Path: path, Name: name, IsDir: true, Kind: files.PreviewDir, Dir: st}
-		if st.Err != nil {
-			p.Kind = files.PreviewError
-			p.Message = st.Err.Error()
-		}
-		return p
-	}
-	p := m.dirPreview(path, name, false)
-	m.statsCache[path] = p.Dir
 	return p
 }
 
@@ -1132,7 +1137,8 @@ func (m *Model) filesPreview(g geometry, now time.Time) previewPane {
 		p.buttons = []buttonSpec{{"file:explorer", "资源管理器", "Ctrl+Enter", true}}
 		return p
 	}
-	pv := m.previewForRender()
+	key := "file:" + e.Path
+	pv, loaded := m.loadedPreview(key)
 	p := previewPane{title: e.DisplayName()}
 	switch {
 	case e.IsParent:
@@ -1146,55 +1152,68 @@ func (m *Model) filesPreview(g geometry, now time.Time) previewPane {
 		if e.Hidden {
 			p.badges = append(p.badges, "隐藏")
 		}
-		if pv.Kind == files.PreviewBinary {
+		if loaded && pv.Kind == files.PreviewBinary {
 			p.badges = append(p.badges, "二进制")
 		} else if b := extBadge(e.Name); b != "" {
 			p.badges = append(p.badges, b)
 		}
 	}
-	if pv.Mode != "" {
-		// metadata below
-	}
-	switch pv.Kind {
-	case files.PreviewError:
+	if !loaded {
+		// Preview I/O is still pending: show the metadata we already have
+		// from the directory listing and a loading placeholder. No disk read
+		// happens here.
 		if e.IsParent || e.IsDir {
-			p.kv = append(p.kv, kvPair{"内容", "无法读取"})
+			p.kv = append(p.kv, kvPair{"内容", "载入中…"})
+		} else if e.HasInfo {
+			p.kv = append(p.kv, kvPair{"大小", format.Size(e.Size)})
+			p.kv = append(p.kv, kvPair{"修改", format.Stamp(e.ModTime) + " · " + format.Ago(e.ModTime, now)})
+			p.kv = append(p.kv, kvPair{"权限", e.Mode})
 		} else {
-			p.kv = append(p.kv, kvPair{"大小", format.Size(pv.Size)})
+			p.kv = append(p.kv, kvPair{"预览", "载入中…"})
 		}
-		p.kv = append(p.kv, kvPair{"错误", pv.Message})
-	case files.PreviewDir:
-		p.kv = append(p.kv, kvPair{"内容", pv.Dir.CountLabel()})
-		p.kv = append(p.kv, kvPair{"修改", format.Stamp(pv.ModTime) + " · " + format.Ago(pv.ModTime, now)})
-		p.kv = append(p.kv, kvPair{"权限", pv.Mode})
-		p.body = append(p.body, pLine{"目录预览", pDim})
-		p.body = append(p.body, dirTopLines(pv)...)
-	default:
-		size := format.Size(pv.Size)
-		if pv.Kind == files.PreviewText {
-			lines := pv.LineCount
-			suffix := ""
-			if pv.Truncated {
-				suffix = "+"
-			}
-			size = fmt.Sprintf("%s · %d%s 行", size, lines, suffix)
-		}
-		p.kv = append(p.kv, kvPair{"大小", size})
-		p.kv = append(p.kv, kvPair{"修改", format.Stamp(pv.ModTime) + " · " + format.Ago(pv.ModTime, now)})
-		p.kv = append(p.kv, kvPair{"权限", pv.Mode})
+		p.body = append(p.body, pLine{"载入预览…", pDim})
+	} else {
 		switch pv.Kind {
-		case files.PreviewText:
-			for _, l := range pv.Lines {
-				p.body = append(p.body, pLine{l, pNormal})
+		case files.PreviewError:
+			if e.IsParent || e.IsDir {
+				p.kv = append(p.kv, kvPair{"内容", "无法读取"})
+			} else {
+				p.kv = append(p.kv, kvPair{"大小", format.Size(pv.Size)})
 			}
-			if pv.Truncated {
-				p.body = append(p.body, pLine{"… 已截断（仅预览前 40 行 / 64KB）", pDim})
+			p.kv = append(p.kv, kvPair{"错误", pv.Message})
+		case files.PreviewDir:
+			p.kv = append(p.kv, kvPair{"内容", pv.Dir.CountLabel()})
+			p.kv = append(p.kv, kvPair{"修改", format.Stamp(pv.ModTime) + " · " + format.Ago(pv.ModTime, now)})
+			p.kv = append(p.kv, kvPair{"权限", pv.Mode})
+			p.body = append(p.body, pLine{"目录预览", pDim})
+			p.body = append(p.body, dirTopLines(pv)...)
+		default:
+			size := format.Size(pv.Size)
+			if pv.Kind == files.PreviewText {
+				lines := pv.LineCount
+				suffix := ""
+				if pv.Truncated {
+					suffix = "+"
+				}
+				size = fmt.Sprintf("%s · %d%s 行", size, lines, suffix)
 			}
-		case files.PreviewBinary:
-			p.body = append(p.body, pLine{pv.Message, pWarn})
-			p.body = append(p.body, pLine{"按 w 用 Windows 默认程序打开", pDim})
-		case files.PreviewEmpty:
-			p.body = append(p.body, pLine{"（空文件）", pDim})
+			p.kv = append(p.kv, kvPair{"大小", size})
+			p.kv = append(p.kv, kvPair{"修改", format.Stamp(pv.ModTime) + " · " + format.Ago(pv.ModTime, now)})
+			p.kv = append(p.kv, kvPair{"权限", pv.Mode})
+			switch pv.Kind {
+			case files.PreviewText:
+				for _, l := range pv.Lines {
+					p.body = append(p.body, pLine{l, pNormal})
+				}
+				if pv.Truncated {
+					p.body = append(p.body, pLine{"… 已截断（仅预览前 40 行 / 64KB）", pDim})
+				}
+			case files.PreviewBinary:
+				p.body = append(p.body, pLine{pv.Message, pWarn})
+				p.body = append(p.body, pLine{"按 w 用 Windows 默认程序打开", pDim})
+			case files.PreviewEmpty:
+				p.body = append(p.body, pLine{"（空文件）", pDim})
+			}
 		}
 	}
 	if e.IsParent || e.IsDir {

@@ -28,6 +28,7 @@ const usageText = `wsl-hub (wh) — WSL 终端工作台：启动程序、跳转�
   / 或直接输入         筛选；Esc 清空
   j/k ↑/↓ g/G          移动；h/l ←/→ 上级 / 进入
   Enter                启动程序 / 进入目录 / 打开文件
+  启动台: L/W/G/C 过滤 Linux/Windows/GUI/CLI；X 显示/隐藏 Windows PATH exe（默认隐藏）
   Ctrl+Enter (或 Alt+Enter)  在 Windows 资源管理器中打开
   ?                    帮助层；Esc 关闭
   q / Ctrl+C           退出（写 --cwd-file 以便 shell cd）
