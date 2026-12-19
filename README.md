@@ -1,5 +1,222 @@
 # WSL Hub
 
-给 WSL 用的终端 TUI 工作台：应用启动器（rs）+ 常用目录跳转（ds）+ 文件浏览器 + Windows 资源管理器联动。
+给 WSL 用的终端 TUI 工作台 —— 一个二进制、三个视图：
 
-当前阶段：设计提案 v0.1 → 见 [`docs/design.md`](docs/design.md) 与可视化设计板 [`docs/design-board.html`](docs/design-board.html)。
+- **启动台**：启动 Linux `.desktop` / 用户 bin / Windows 开始菜单 `.lnk` / Windows PATH `.exe`，带 frecency 排序、筛选、额外参数（兼容 `rs` 的 `config.conf`）。
+- **目录**：书签（兼容 `ds` 的 `dirs.conf`）+ 最近访问（zoxide / 内置记录）+ Windows 盘符，退出后 shell 自动 `cd`。
+- **文件**：只读文件浏览 + 文本预览，随时把目录 / 文件交给 Windows 资源管理器、Windows 默认程序或剪贴板。
+
+鼠标和键盘都能完成全部动作。设计与视觉规范见 [`docs/design.md`](docs/design.md) 与 [`docs/design-board.html`](docs/design-board.html)（v0.1.1）。
+
+```
+ ◆ wsl-hub   1 启动台   2 目录   3 文件   ? 帮助                    Ubuntu-24.04 · WSL2
+ ⌕ 搜索程序…                                       全部  Linux  Windows  CLI  GUI
+  常用 · 3 项                                    │ ◆ Visual Studio Code GUI LNX
+▌▸ Visual Studio Code GUI LNX  ~/.local/share…  │ 类型      GUI · Linux 应用
+ ▸ Windows Terminal GUI WIN    Start Menu       │ 命令      code --unity-launch
+ ▸ docker CLI LNX              ~/.local/bin     │ 来源      ~/.local/share/applications/code.desktop
+                                                 │ 启动      38 次 · 上次 2 小时前
+                                                 │ Enter 启动 · Ctrl+Enter 打开位置 · e 编辑参数
+                                                 │  启动 ⏎   打开位置 ⌃⏎   编辑参数 e
+ 3 个程序 · 缓存 3 分钟前
+  Enter  启动   Ctrl+Enter  资源管理器   e  参数   r  刷新   Tab  切换视图   ?  帮助   q  退出
+```
+
+## 构建与安装
+
+需要 Go 1.21+（本机使用 Go 1.27.5）。依赖只有 Bubble Tea v1 + Lipgloss。
+
+```sh
+cd ~/develop/wsl-hub
+go build -o wh ./cmd/wh                # 单二进制，约 7 MB
+install -Dm755 wh ~/.local/bin/wh      # 放进 PATH
+./wh --help                            # 查看选项
+```
+
+质量检查：
+
+```sh
+gofmt -l .                             # 应无输出
+go vet ./...
+go test ./...
+WH_INTEGRATION=1 go test ./internal/apps -run TestIntegrationRealScan -v   # 可选：真实 WSL 环境扫描
+```
+
+## 在 WSL 里使用（退出后自动 cd）
+
+`shell/wh.sh` 提供 `wh` 函数（以及 `wslh` 别名）：用临时 `--cwd-file` 启动 TUI，退出后读取文件并 `cd` 过去。
+
+```sh
+echo 'source ~/develop/wsl-hub/shell/wh.sh' >> ~/.bashrc   # 或 ~/.zshrc
+source ~/develop/wsl-hub/shell/wh.sh
+
+wh                # 打开工作台；在文件视图选好目录后按 q，shell 就停在那里
+wslh              # 同 wh
+wh --view files   # 直接进文件视图
+wh --dir /mnt/d/Android/Projects
+```
+
+- 不想改动 shell 时也可直接运行 `wh --cwd-file /tmp/wh-cwd`，自己读取该文件。
+- 二进制不叫 `wh` 或不在 PATH 时：`export WH_BIN=/path/to/wh`。
+- 如果 rc 文件里已有 `wh` 的旧别名，脚本里的 shell 函数会覆盖它；`source` 后再 `type wh` 确认是函数。
+
+## 键位
+
+| 全局 | 说明 |
+| --- | --- |
+| `1` `2` `3` / `Tab` `Shift+Tab` | 切换 启动台 / 目录 / 文件 |
+| `/` 或直接输入 | 筛选；输入 `/` 后所有字符（包括 `q` `d` 等）都作为筛选文本 |
+| `Esc` | 清空筛选 / 关闭帮助或确认框 |
+| `j` `k` / `↑` `↓` | 移动选中行 |
+| `g` / `G` | 首 / 尾（**启动台里 `G` 是 GUI 筛选**，用 `End` 跳尾） |
+| `h` `l` / `←` `→` | 上级 / 进入（文件视图 `h` 上级、`l` 进入/打开） |
+| `PgUp` `PgDn` `Home` `End` | 翻页 / 首尾 |
+| `Ctrl+Enter` | 在 Windows 资源管理器中打开（见下方终端说明） |
+| `y` / `Y` | 复制 WSL / Windows 路径到剪贴板 |
+| `?` | 帮助层（三栏键位表），`Esc` 或 `?` 关闭 |
+| `q` / `Ctrl+C` | 退出，并把当前文件视图目录写入 `--cwd-file` |
+
+**启动台**
+
+| 键 | 说明 |
+| --- | --- |
+| `Enter` | 启动选中程序（Linux GUI/Windows 后台拉起；Linux CLI 前台接管终端，退出后回到 TUI） |
+| `L` / `W` | 只看 Linux / Windows（再按一次取消） |
+| `G` / `C` | 只看 GUI / CLI（再按一次取消） |
+| `e` | 在 `$EDITOR` 中编辑 `config.conf` 里该程序的额外参数（不存在时追加 `命令名=` 模板） |
+| `r` | 重新扫描并刷新缓存 |
+
+**目录**
+
+| 键 | 说明 |
+| --- | --- |
+| `Enter` | 进入选中目录并切到文件视图，同时记录访问 |
+| `Ctrl+Enter` | 在 Windows 资源管理器打开选中目录 |
+| `b` | 把选中的目录（书签/最近/盘符）加入 `dirs.conf`，按 basename 命名，已存在则跳过 |
+| `d` | 删除选中的书签（弹出确认框：`y`/`Enter` 确认，`n`/`Esc` 取消） |
+| `r` | 重新读取书签 / 盘符 / zoxide 最近 |
+
+**文件**
+
+| 键 | 说明 |
+| --- | --- |
+| `Enter` | 目录：进入；文件：用 Windows 默认程序打开 |
+| `Backspace` / `h` / `←` | 上级目录（并选中刚才所在的子目录） |
+| `w` | 用 Windows 默认程序打开选中文件（`wslview` 优先，否则 `cmd.exe /c start "" "<winpath>"`） |
+| `Ctrl+Enter` | 目录：资源管理器打开当前目录；文件：`explorer.exe /select,"<winpath>"` |
+| `y` / `Y` | 复制 WSL 路径 / Windows 路径（`clip.exe`，回退 `wl-copy`/`xclip`/`xsel`） |
+| `b` | 收藏当前目录 |
+| `.` | 显示 / 隐藏隐藏文件 |
+| `r` | 刷新目录与预览 |
+
+### 关于 `Ctrl+Enter`
+
+终端传统协议里 `Ctrl+Enter` 与 `Enter` 往往不可区分。wsl-hub 对以下输入都按 `Ctrl+Enter` 处理：
+
+- `Alt+Enter`（大多数终端会发送 `ESC CR`，Bubble Tea 能识别）——**最可靠的替代键，全局可用**；
+- kitty 键盘协议 / xterm `modifyOtherKeys` 的 `Ctrl+Enter` 序列（`CSI 13;5u`、`CSI 27;5;13~`），Bubble Tea v1 会当作未知 CSI 消息交给 wsl-hub 解析；
+- 不支持这些协议的终端里，请用 `Alt+Enter`，或点击预览区的「资源管理器 / 打开位置」按钮。
+
+## 鼠标
+
+默认开启 mouse reporting（`tea.WithMouseCellMotion()`）。右键不承担功能（保留 Windows Terminal 的粘贴）。开启 mouse reporting 后要原生拖选文本，请按住 `Shift`（Windows Terminal / GNOME Terminal 惯例）。
+
+| 动作 | 结果 |
+| --- | --- |
+| 单击列表行 | 选中该行并刷新右侧预览（同 `↑↓` / `j k`） |
+| 双击列表行 | 执行默认动作：启动程序 / 进入目录 / 打开文件（同 `Enter`；同一行 400ms 内两次） |
+| 单击顶部页签 | 切换 `1 启动台` / `2 目录` / `3 文件` / `? 帮助` |
+| 单击筛选徽标 | 切换过滤（启动台：全部/Linux/Windows/CLI/GUI；目录：全部/书签/最近/盘符）；点当前激活的回到「全部」 |
+| 单击面包屑（文件视图） | 跳到该级目录 |
+| 单击预览区按钮 | 执行对应动作（启动 / 打开位置 / 编辑参数 / 进入 / 资源管理器 / 收藏 / Windows 打开 / 复制路径） |
+| 滚轮 | 指针在预览区 → 滚动预览文本；否则滚动列表（每次 3 行） |
+| 右键 | 无动作 |
+
+鼠标实现：渲染和鼠标命中共用同一套 layout（`internal/ui/render.go` 的 `renderScreen` 返回带 `Rect` 的 `Frame`，`Update` 用上一帧的 `HitAt` 命中）。布局矩形在 `internal/ui/layout.go` 定义并有单元测试覆盖（命中、双击时间窗、滚轮目标区域）。
+
+关闭鼠标：
+
+- 命令行：`wh --no-mouse`
+- 配置文件：`~/.config/wsl-hub/config.json` 写 `{"mouse": false}`
+
+## 启动行为
+
+| 类型 | 行为 |
+| --- | --- |
+| Linux GUI（`.desktop`，`Terminal=false`） | `setsid` 后台拉起，TUI 不动；stdout/stderr 写到 `launch.log`。1.5s 内非零退出会弹出错误 toast 并附上 `launch.log` 末尾几行。 |
+| Linux CLI（`.desktop` `Terminal=true` 或用户 bin） | 用 Bubble Tea `tea.ExecProcess` 挂起 TUI、把终端交给程序（`cwd` = 文件视图当前目录）。程序退出后**自动恢复 TUI**，并 toast `xxx 已退出（code N）`。wsl-hub 不会因为启动 CLI 程序而退出。 |
+| Windows `.lnk` / `.exe` | `cmd.exe /c start "" "<winpath>"` 后台拉起，TUI 不动；失败（找不到文件、非零退出）→ 错误 toast。 |
+
+`Ctrl+Enter` / `Alt+Enter`（资源管理器）：
+
+- 启动台：Linux 应用打开其来源目录；Windows 应用对 `.lnk`/`.exe` 用 `/select,"<winpath>"`；
+- 目录：打开选中目录；
+- 文件：目录 → 打开该目录；文件 → `/select,"<winpath>"`。
+
+## 数据、配置与缓存
+
+| 路径 | 说明 |
+| --- | --- |
+| `~/.config/run-selector/config.conf` | 兼容 `rs`：`程序=额外参数`，程序名匹配显示名或命令 basename（不区分大小写），`#` 注释。启动时追加到参数末尾，`e` 可直接编辑。 |
+| `~/.config/dir-selector/dirs.conf` | 兼容 `ds`：`名称\|路径`，`#` 注释，支持 `~`、`$HOME`、`${HOME}`。`b` / `d` 在界面内增删并保留注释。 |
+| `~/.config/wsl-hub/config.json` | 可选：`{"mouse": false}` 关闭鼠标（等价 `--no-mouse`）。 |
+| `~/.cache/wsl-hub/apps.json` | 程序列表缓存，24h TTL。有缓存先秒开；过期/缺失时在后台扫描（`tea.Cmd`），完成后合并并回写缓存。 |
+| `~/.cache/wsl-hub/usage.json` | 启动次数与最近启动时间（frecency 排序 + 预览显示）。 |
+| `~/.cache/wsl-hub/visits.json` | 内置目录访问记录（补充 zoxide）。 |
+| `~/.cache/wsl-hub/launch.log` | 最近一次后台启动的 stdout/stderr（失败 toast 取末尾几行）。 |
+
+## 程序发现来源
+
+- Linux `.desktop`：`~/.local/share/applications`、`~/.local/share/flatpak/exports/share/applications`、`/usr/local/share/applications`、`/usr/share/applications`、`/var/lib/flatpak/exports/share/applications`。跳过 `NoDisplay` / `Hidden` / 非 `Application`；解析 `Exec` 字段码（`%f %F %u %U %i %c %k …`）；`Terminal=true` 记为 CLI，否则 GUI。
+- 用户 CLI bin：`~/.local/bin`、`~/bin`、`~/go/bin`、`~/.cargo/bin`、`~/.npm-global/bin`、`~/.opencode/bin`（只收可执行普通文件）。
+- Windows 开始菜单：`/mnt/c/ProgramData/Microsoft/Windows/Start Menu/Programs` 与 `/mnt/c/Users/*/AppData/Roaming/Microsoft/Windows/Start Menu/Programs`，一次性 batched PowerShell + `WScript.Shell` 解析所有 `.lnk` 目标（超时 6s），过滤卸载程序，跳过无目标的 UWP 快捷方式。
+- Windows PATH：`cmd.exe /c echo %PATH%`，按 `;` 拆分，盘符映射到 `/mnt/<drive>`，只保留存在的目录里的 `.exe`。
+
+所有外部命令都走 `internal/execx.Runner` 接口（单测注入 `Fake`）；非 WSL / 没有 `/mnt/c` / 没有 `cmd.exe`、`powershell.exe` 时 Windows 发现自动降级为空，不影响 Linux 部分。
+
+**已知限制**：Windows 发现只在 WSL 环境有意义；非 WSL 下只扫描 Linux 来源，`explorer.exe` / `clip.exe` / `wslpath` 缺失时相关操作会给出错误 toast。
+
+## MVP 限制（v0.1）
+
+- 文件视图**只读**：不支持新建、重命名、删除、复制、移动、多选（v0.2）。
+- 目录大小 / 递归统计不做；单目录最多列 2000 项、前 800 项带 size/mtime 元数据（`/mnt/c` 性能考虑）。
+- 预览只读前 40 行 / 64KB；NUL 字节判定二进制；无图片、PDF、压缩包预览。
+- Windows 开始菜单不解析 UWP/Store 应用；不处理 `.url` / `.bat` 等非 `.lnk`/`.exe`。
+- `Ctrl+Enter` 依赖终端协议（见上），请优先用 `Alt+Enter` 或鼠标按钮。
+- 帮助层在 80×24 为两栏、≥100 列三栏、<60 列一栏，极窄终端会截断说明文字。
+- 终端 < 50×12 时只显示「终端窗口太小」提示（`q` 仍可退出并写 `--cwd-file`）。
+- 常驻 CLI 服务（不退出）会一直占用前台，`Ctrl+C` 只结束该程序并回到 wsl-hub。
+- 缓存只按 24h TTL 刷新，不监听文件变化；`r` 手动刷新。
+
+## v0.2 计划
+
+- 文件操作：新建 / 重命名 / 删除（确认框 + 回收站）、多选、批量重命名、复制/移动。
+- 全文搜索（ripgrep 集成到文件视图过滤）。
+- 预览扩展：图片（chafa）、PDF（pdftotext）、压缩包目录、Git 状态。
+- Windows Terminal 配置发现、UWP 应用、`.lnk` 参数预填。
+- 标签页 / 会话恢复；最近访问与 frecency 的时间衰减可配置；自定义快捷键与主题。
+- 更完善的 `Ctrl+Enter` 支持（Bubble Tea v2 / kitty 键盘协议）。
+
+## 架构
+
+```
+cmd/wh/main.go            入口：flag、config、Bubble Tea Program（AltScreen + 可选 MouseCellMotion）
+internal/config           config.json、run-selector config.conf、dir-selector dirs.conf、路径展开 / shell 分词
+internal/apps             .desktop / bin / Windows 发现、缓存、frecency、额外参数匹配
+internal/places           书签 / 最近（zoxide + visits）/ 盘符 → Places 列表
+internal/files            目录列表（不递归）、文本 / 二进制预览、目录摘要
+internal/win              wslpath、/mnt 映射、explorer、剪贴板、Windows 默认打开、.lnk / PATH .exe 扫描
+internal/ui               Bubble Tea Model：Update（键鼠）、View（渲染）、layout/hit rects、主题、帮助
+internal/execx            Runner 接口 + 真实实现 + 测试用 Fake
+internal/proc             后台进程启动（setsid）、launch.log、退出码描述
+internal/cache            JSON 缓存读写（原子写）
+internal/format           文件大小、相对时间
+shell/wh.sh               wh 函数 + wslh 别名（--cwd-file → cd）
+```
+
+**扩展点（v0.2 文件操作）**：文件视图的动作集中在 `internal/ui/actions.go`（`defaultAction`、`runButton`、`reloadFiles`），文件系统操作集中在 `internal/files`；确认框复用 `Model.confirm`（`internal/ui/render.go` 的 `renderModal` 与 `confirmDelete`）。新增写操作只要在 `internal/files` 提供函数、在 `actions.go` 绑定按键 / 按钮、在 `renderModal` 增加确认类型即可，布局与鼠标命中会自动跟随。
+
+## 开发说明
+
+- 测试不需要 WSL：`win.Client`、`execx.Runner`、`StartBackground`、`ExecProcess`、时钟都可注入；`internal/apps/integration_test.go` 的真实扫描由 `WH_INTEGRATION=1` 控制。
+- `go test ./...` 覆盖：`.desktop` 解析与字段码、`config.conf` / `dirs.conf` 解析与增删、Windows PATH → `/mnt` 转换、`wslpath` / `\wsl.localhost` 回退、剪贴板工具回退、预览二进制检测与截断、frecency 排序、缓存 TTL、键位 / 筛选 / 页签状态、鼠标命中矩形 / 双击时间窗 / 滚轮目标 / 右键无动作 / 面包屑 / 预览按钮、`--cwd-file` 退出写入、CLI 启动走 `ExecProcess` 且不退出 TUI 等。

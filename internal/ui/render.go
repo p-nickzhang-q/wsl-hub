@@ -1,0 +1,1391 @@
+package ui
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
+
+	"wsl-hub/internal/apps"
+	"wsl-hub/internal/files"
+	"wsl-hub/internal/format"
+	"wsl-hub/internal/places"
+	"wsl-hub/internal/win"
+)
+
+// View implements tea.Model. It renders the current state and stores the
+// frame (with hit rectangles) for the next mouse event.
+func (m *Model) View() string {
+	s, f := renderScreen(m, m.width, m.height, m.now())
+	m.frame = f
+	return s
+}
+
+// BuildFrame renders the current model state off-screen and returns its
+// layout frame, including all hit rectangles. Tests use it together with
+// MouseMsg to exercise hit testing.
+func BuildFrame(m *Model) *Frame {
+	_, f := renderScreen(m, m.width, m.height, m.now())
+	return f
+}
+
+func renderScreen(m *Model, w, h int, now time.Time) (string, *Frame) {
+	if w <= 0 {
+		w = 80
+	}
+	if h <= 0 {
+		h = 24
+	}
+	g := computeGeometry(w, h, m.view, m.help)
+	f := &Frame{
+		W:           w,
+		H:           h,
+		View:        m.view,
+		Help:        m.help,
+		Modal:       m.confirm != nil,
+		Tiny:        g.Tiny,
+		ShowPreview: g.ShowPreview,
+	}
+	if g.Tiny {
+		return renderTiny(m, w, h), f
+	}
+	f.List = Rect{X: 0, Y: g.MainY, W: g.ListW, H: g.MainH}
+	if g.ShowPreview {
+		f.Preview = Rect{X: g.PreviewX, Y: g.MainY, W: g.PreviewW, H: g.MainH}
+	}
+	rows := make([]string, 0, h)
+	rows = append(rows, headerRow(m, w, f, now))
+	if m.help {
+		rows = append(rows, helpRows(m, g, f, now)...)
+		rows = append(rows, footerRow(m, g, f))
+		return strings.Join(rows, "\n"), f
+	}
+	if g.PathbarY >= 0 {
+		rows = append(rows, pathbarRow(m, w, g, f))
+	}
+	rows = append(rows, filterRow(m, w, g, f, now))
+	rows = append(rows, mainRows(m, g, f, now)...)
+	rows = append(rows, statusRow(m, w, g, f, now))
+	rows = append(rows, footerRow(m, g, f))
+	return strings.Join(rows, "\n"), f
+}
+
+func renderTiny(m *Model, w, h int) string {
+	lines := []string{
+		"◆ wsl-hub",
+		"终端窗口太小",
+		fmt.Sprintf("当前 %d×%d · 至少 60×16", w, h),
+		"q 退出 · ? 帮助",
+	}
+	for len(lines) < h {
+		lines = append(lines, "")
+	}
+	if len(lines) > h {
+		lines = lines[:h]
+	}
+	bg := st(Colors.Text, Colors.Bg)
+	for i, l := range lines {
+		lb := newLine(w)
+		lb.add(l, bg)
+		lb.fill(bg)
+		lines[i] = lb.String()
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Header ---------------------------------------------------------------------
+
+type tabSpec struct {
+	id     string
+	label  string
+	active bool
+}
+
+func headerRow(m *Model, w int, f *Frame, now time.Time) string {
+	lb := newLine(w)
+	bg := st(Colors.Text, Colors.Surface)
+	lb.add(" ◆ ", st(Colors.Cyan, Colors.Surface))
+	lb.add("wsl-hub", stBold(Colors.Text, Colors.Surface))
+	lb.add("  ", bg)
+	tabs := []tabSpec{
+		{"tab:apps", "1 启动台", !m.help && m.view == ViewApps},
+		{"tab:places", "2 目录", !m.help && m.view == ViewPlaces},
+		{"tab:files", "3 文件", !m.help && m.view == ViewFiles},
+		{"tab:help", "? 帮助", m.help},
+	}
+	for _, tb := range tabs {
+		label := " " + tb.label + " "
+		style := st(Colors.Dim, Colors.Surface)
+		if tb.active {
+			style = stBold(Colors.Cyan, Colors.Elev)
+		}
+		x := lb.width()
+		lb.add(label, style)
+		used := lb.width() - x
+		if used > 0 {
+			f.Hits = append(f.Hits, Hit{Kind: HitTab, ID: tb.id, Rect: Rect{X: x, Y: 0, W: used, H: 1}})
+		}
+		lb.add(" ", bg)
+	}
+	right := m.opts.Distro
+	if m.help {
+		right = "Esc 关闭帮助"
+	}
+	rw := swidth(right)
+	if rw > 0 && lb.width()+rw+2 <= w {
+		lb.padTo(w-rw-1, bg)
+		lb.add(right, st(Colors.Dim, Colors.Surface))
+	}
+	lb.fill(bg)
+	return lb.String()
+}
+
+// Filter row -----------------------------------------------------------------
+
+type chipSpec struct {
+	id     string
+	label  string
+	active bool
+}
+
+func filterRow(m *Model, w int, g geometry, f *Frame, now time.Time) string {
+	lb := newLine(w)
+	bg := st(Colors.Text, Colors.Bg)
+	lb.add(" ", bg)
+	lb.add("⌕", st(Colors.Cyan, Colors.Bg))
+	lb.add(" ", bg)
+
+	var chips []chipSpec
+	switch m.view {
+	case ViewApps:
+		chips = []chipSpec{
+			{"appfilter:all", "全部", m.appFilter == AppFilterAll},
+			{"appfilter:linux", "Linux", m.appFilter == AppFilterLinux},
+			{"appfilter:windows", "Windows", m.appFilter == AppFilterWindows},
+			{"appfilter:cli", "CLI", m.appFilter == AppFilterCLI},
+			{"appfilter:gui", "GUI", m.appFilter == AppFilterGUI},
+		}
+	case ViewPlaces:
+		chips = []chipSpec{
+			{"placefilter:all", "全部", m.placeFilter == PlaceFilterAll},
+			{"placefilter:bookmarks", "书签", m.placeFilter == PlaceFilterBookmarks},
+			{"placefilter:recent", "最近", m.placeFilter == PlaceFilterRecent},
+			{"placefilter:drives", "盘符", m.placeFilter == PlaceFilterDrives},
+		}
+	}
+	chipsW := 0
+	for i, c := range chips {
+		if i > 0 {
+			chipsW += 2
+		}
+		chipsW += swidth(c.label)
+	}
+	chipsX := w - 1 - chipsW
+	if chipsX < lb.width()+6 {
+		chipsX = lb.width() + 6
+	}
+	avail := chipsX - lb.width() - 1
+	if avail < 4 {
+		avail = 4
+	}
+	query := m.Query()
+	if query == "" && !m.filterMode {
+		placeholder := "搜索程序…"
+		if m.view == ViewPlaces {
+			placeholder = "跳转…"
+		} else if m.view == ViewFiles {
+			placeholder = "筛选当前目录…"
+		}
+		lb.add(truncatePlain(placeholder, avail), st(Colors.Dim, Colors.Bg))
+	} else {
+		lb.add(truncatePlain(query, avail), st(Colors.Text, Colors.Bg))
+	}
+	if m.filterMode {
+		lb.add("▏", st(Colors.Cyan, Colors.Bg))
+	}
+	if m.view == ViewFiles {
+		info := m.fileCountLabel()
+		iw := swidth(info)
+		if w-1-iw > lb.width() {
+			lb.padTo(w-1-iw, bg)
+			lb.add(info, st(Colors.Dim, Colors.Bg))
+		}
+		lb.fill(bg)
+		return lb.String()
+	}
+	if chipsX > lb.width() {
+		lb.padTo(chipsX, bg)
+	}
+	for i, c := range chips {
+		if i > 0 {
+			lb.add("  ", st(Colors.Dim, Colors.Bg))
+		}
+		style := st(Colors.Dim, Colors.Bg)
+		if c.active {
+			style = stBold(Colors.Cyan, Colors.Bg)
+		}
+		x := lb.width()
+		lb.add(c.label, style)
+		used := lb.width() - x
+		if used > 0 {
+			f.Hits = append(f.Hits, Hit{Kind: HitChip, ID: c.id, Rect: Rect{X: x, Y: g.FilterY, W: used, H: 1}})
+		}
+	}
+	lb.fill(bg)
+	return lb.String()
+}
+
+// Path bar (Files view) ------------------------------------------------------
+
+type crumbSpec struct {
+	label string
+	path  string
+}
+
+func buildCrumbs(dir, home string) []crumbSpec {
+	abs := filepath.Clean(dir)
+	var crumbs []crumbSpec
+	start := ""
+	if home != "" {
+		h := filepath.Clean(home)
+		if abs == h {
+			return []crumbSpec{{"~", h}}
+		}
+		if strings.HasPrefix(abs, h+string(filepath.Separator)) {
+			crumbs = append(crumbs, crumbSpec{"~", h})
+			start = h
+		}
+	}
+	if start == "" {
+		crumbs = append(crumbs, crumbSpec{"/", "/"})
+		start = "/"
+	}
+	rel := strings.TrimPrefix(abs, start)
+	rel = strings.TrimPrefix(rel, string(filepath.Separator))
+	if rel != "" {
+		cur := start
+		for _, part := range strings.Split(rel, string(filepath.Separator)) {
+			if part == "" {
+				continue
+			}
+			cur = filepath.Join(cur, part)
+			crumbs = append(crumbs, crumbSpec{part, cur})
+		}
+	}
+	return crumbs
+}
+
+func crumbsWidth(crumbs []crumbSpec) int {
+	w := 0
+	for i, c := range crumbs {
+		if i > 0 {
+			w += 3 // " / "
+		}
+		w += swidth(c.label)
+	}
+	return w
+}
+
+func pathbarRow(m *Model, w int, g geometry, f *Frame) string {
+	lb := newLine(w)
+	bg := st(Colors.Text, Colors.Bg)
+	lb.add(" ", bg)
+
+	isWin := false
+	if _, ok := win.MountToDrive(m.dir); ok {
+		isWin = true
+	}
+	winHint := m.dirWin
+	hintMax := w/2 - 4
+	if hintMax < 0 {
+		hintMax = 0
+	}
+	hintW := 0
+	winShown := ""
+	if winHint != "" && hintMax > 0 {
+		if isWin {
+			if hintMax > 6 {
+				winShown = truncatePlain(winHint, hintMax-5)
+				hintW = 5 + swidth(winShown)
+			}
+		} else {
+			winShown = truncatePlain(winHint, hintMax)
+			hintW = swidth(winShown)
+		}
+	}
+	reserve := 0
+	if hintW > 0 {
+		reserve = hintW + 2
+	}
+	avail := w - 1 - reserve
+
+	crumbs := buildCrumbs(m.dir, m.opts.Paths.Home)
+	prefix := ""
+	// Drop leading crumbs when the full breadcrumb does not fit.
+	for len(crumbs) > 1 && crumbsWidth(crumbs)+swidth(prefix) > avail {
+		crumbs = crumbs[1:]
+		prefix = "… / "
+	}
+	if lb.width()+swidth(prefix) <= avail {
+		lb.add(prefix, st(Colors.Dim, Colors.Bg))
+	}
+	for i, c := range crumbs {
+		if i > 0 {
+			lb.add(" / ", st(Colors.Dim, Colors.Bg))
+		}
+		style := st(Colors.Muted, Colors.Bg)
+		if i == len(crumbs)-1 {
+			style = stBold(Colors.Text, Colors.Bg)
+		}
+		x := lb.width()
+		lb.add(c.label, style)
+		used := lb.width() - x
+		if used > 0 {
+			f.Hits = append(f.Hits, Hit{
+				Kind:  HitCrumb,
+				ID:    c.path,
+				Item:  c.path,
+				Index: i,
+				Rect:  Rect{X: x, Y: g.PathbarY, W: used, H: 1},
+			})
+		}
+	}
+	if winShown != "" && lb.width()+1+hintW <= w {
+		lb.padTo(w-hintW-1, bg)
+		if isWin {
+			lb.add("WIN", stBold(Colors.Amber, Colors.Bg))
+			lb.add("  "+winShown, st(Colors.Amber, Colors.Bg))
+		} else {
+			lb.add(winShown, st(Colors.Dim, Colors.Bg))
+		}
+	}
+	lb.fill(bg)
+	return lb.String()
+}
+
+// Status row -----------------------------------------------------------------
+
+func statusRow(m *Model, w int, g geometry, f *Frame, now time.Time) string {
+	lb := newLine(w)
+	bg := st(Colors.Muted, Colors.Bg)
+	text := ""
+	style := bg
+	switch {
+	case m.toast != nil && now.Before(m.toast.expires):
+		icon := "✓"
+		switch m.toast.kind {
+		case ToastErr:
+			icon = "✗"
+			style = st(Colors.Red, Colors.Bg)
+		case ToastInfo:
+			icon = "•"
+			style = st(Colors.Cyan, Colors.Bg)
+		default:
+			style = st(Colors.Teal, Colors.Bg)
+		}
+		text = icon + " " + m.toast.text
+	case m.view == ViewApps:
+		if m.appScanning {
+			text = "◌ 正在后台扫描程序（Windows 开始菜单 / PATH）…"
+			style = st(Colors.Cyan, Colors.Bg)
+		} else {
+			text = m.appCountLabel()
+		}
+	case m.view == ViewPlaces:
+		text = m.placeCountLabel()
+	case m.view == ViewFiles:
+		if m.fileErr != nil {
+			text = "错误：" + m.fileErr.Error()
+			style = st(Colors.Red, Colors.Bg)
+		} else {
+			text = m.fileCountLabel()
+		}
+	}
+	lb.add(" ", bg)
+	lb.add(text, style)
+	lb.fill(bg)
+	return lb.String()
+}
+
+// Footer ---------------------------------------------------------------------
+
+type hintPair struct{ key, label string }
+
+func footerHints(m *Model) []hintPair {
+	if m.help {
+		return []hintPair{
+			{"Esc", "关闭帮助"},
+			{"Tab", "切换视图"},
+			{"?", "关闭"},
+			{"q", "退出"},
+		}
+	}
+	switch m.view {
+	case ViewApps:
+		return []hintPair{
+			{"Enter", "启动"},
+			{"Ctrl+Enter", "资源管理器"},
+			{"e", "参数"},
+			{"r", "刷新"},
+			{"Tab", "切换视图"},
+			{"/", "筛选"},
+			{"?", "帮助"},
+			{"q", "退出"},
+		}
+	case ViewPlaces:
+		return []hintPair{
+			{"Enter", "进入并切到文件"},
+			{"Ctrl+Enter", "资源管理器"},
+			{"b", "收藏"},
+			{"d", "删除书签"},
+			{"Tab", "切视图"},
+			{"?", "帮助"},
+			{"q", "退出"},
+		}
+	default:
+		return []hintPair{
+			{"Enter", "进入/打开"},
+			{"Ctrl+Enter", "资源管理器"},
+			{"w", "Windows 打开"},
+			{"y/Y", "复制路径"},
+			{"b", "收藏本目录"},
+			{".", "隐藏文件"},
+			{"?", "帮助"},
+			{"q", "退出"},
+		}
+	}
+}
+
+func footerPush(m *Model) string {
+	if m.help {
+		return "vim 键位与方向键都可用 · 鼠标点击页签也可以切换"
+	}
+	switch m.view {
+	case ViewApps:
+		return "来源：Linux .desktop · 用户 bin · Windows 开始菜单 / exe"
+	case ViewPlaces:
+		return "退出后 shell 自动 cd 到当前目录"
+	default:
+		return "只读浏览 · 文件修改操作将在 v0.2 提供"
+	}
+}
+
+func footerRow(m *Model, g geometry, f *Frame) string {
+	lb := newLine(g.W)
+	bg := st(Colors.Muted, Colors.Surface)
+	lb.add(" ", bg)
+	for _, hp := range footerHints(m) {
+		key := " " + hp.key + " "
+		need := swidth(key) + 1 + swidth(hp.label) + 2
+		if lb.width()+need > g.W-1 {
+			break
+		}
+		lb.add(key, kbdStyle())
+		lb.add(" ", bg)
+		lb.add(hp.label, hintLabelStyle())
+		lb.add("  ", bg)
+	}
+	push := footerPush(m)
+	pw := swidth(push)
+	if pw > 0 && lb.width()+pw+2 <= g.W-1 {
+		lb.padTo(g.W-pw-1, bg)
+		lb.add(push, st(Colors.Dim, Colors.Surface))
+	}
+	lb.fill(bg)
+	return lb.String()
+}
+
+// Main area ------------------------------------------------------------------
+
+func (m *Model) cursorLine(lines []listLine) int {
+	cursor := m.cursor[m.view]
+	first := -1
+	for i, ln := range lines {
+		if ln.kind != lineItem {
+			continue
+		}
+		if first < 0 {
+			first = i
+		}
+		if ln.item == cursor {
+			return i
+		}
+	}
+	if first >= 0 {
+		return first
+	}
+	return 0
+}
+
+func mainRows(m *Model, g geometry, f *Frame, now time.Time) []string {
+	if m.confirm != nil {
+		return renderModal(m, g, f)
+	}
+	mainH := g.MainH
+	rows := make([]string, mainH)
+
+	lines := m.buildListLines(m.view)
+	f.ListLines = len(lines)
+	cursorLine := m.cursorLine(lines)
+	top := ensureVisible(m.scroll[m.view], cursorLine, mainH)
+	maxTop := len(lines) - mainH
+	if maxTop < 0 {
+		maxTop = 0
+	}
+	if top > maxTop {
+		top = maxTop
+	}
+	f.ListTop = top
+	m.scroll[m.view] = top
+
+	var pane previewPane
+	var bodyStart, bodyH, hintRow, buttonStart int
+	var btnRows [][]btnLayout
+	showHint := false
+	if g.ShowPreview {
+		pane = m.buildPreviewPane(g, now)
+		bodyStart = 1 + len(pane.kv)
+		if bodyStart > mainH-1 {
+			bodyStart = maxInt(0, mainH-1)
+		}
+		btnRows = packButtons(pane.buttons, g.PreviewW-2)
+		maxBtnRows := mainH - bodyStart
+		if maxBtnRows < 0 {
+			maxBtnRows = 0
+		}
+		if len(btnRows) > maxBtnRows {
+			btnRows = btnRows[:maxBtnRows]
+		}
+		buttonStart = mainH - len(btnRows)
+		avail := buttonStart - bodyStart
+		if avail >= 2 && pane.hint != "" {
+			showHint = true
+			avail--
+		}
+		bodyH = avail
+		if bodyH < 0 {
+			bodyH = 0
+		}
+		hintRow = buttonStart - 1
+		if !showHint {
+			hintRow = -1
+		}
+		f.PreviewMax = len(pane.body) - bodyH
+		if f.PreviewMax < 0 {
+			f.PreviewMax = 0
+		}
+		f.PreviewAt = clampInt(m.previewScroll, 0, f.PreviewMax)
+		f.PreviewBody = Rect{X: g.PreviewX, Y: g.MainY + bodyStart, W: g.PreviewW, H: bodyH}
+	}
+
+	bgStyle := st(Colors.Text, Colors.Bg)
+	surfaceStyle := st(Colors.Text, Colors.Surface)
+	for i := 0; i < mainH; i++ {
+		lb := newLine(g.ListW)
+		li := top + i
+		if li >= 0 && li < len(lines) {
+			m.renderListLine(lb, lines[li], i, g, f, mainH, now)
+		} else {
+			lb.fill(bgStyle)
+		}
+		if !g.ShowPreview {
+			rows[i] = lb.String()
+			continue
+		}
+		rb := newLine(g.PreviewW)
+		rb.limit = g.PreviewW
+		rb.add(" ", surfaceStyle)
+		switch {
+		case i == 0:
+			rb.add("◆ ", st(Colors.Cyan, Colors.Surface))
+			rb.add(pane.title, stBold(Colors.Text, Colors.Surface))
+			for _, b := range pane.badges {
+				rb.add(" ", surfaceStyle)
+				rb.add(b, badgeStyleOn(b, Colors.Surface))
+			}
+		case i >= 1 && i <= len(pane.kv):
+			kv := pane.kv[i-1]
+			label := padRight(kv.key, 13)
+			rb.add(label, st(Colors.Dim, Colors.Surface))
+			rb.add(" ", surfaceStyle)
+			rb.add(kv.value, st(Colors.Muted, Colors.Surface))
+		case bodyH > 0 && i >= bodyStart && i < bodyStart+bodyH:
+			idx := f.PreviewAt + (i - bodyStart)
+			if idx >= 0 && idx < len(pane.body) {
+				pl := pane.body[idx]
+				rb.add(pl.text, pLineStyle(pl.style, Colors.Surface))
+			}
+		case showHint && i == hintRow:
+			rb.add(pane.hint, st(Colors.Dim, Colors.Surface))
+		case len(btnRows) > 0 && i >= buttonStart && i < buttonStart+len(btnRows):
+			row := btnRows[i-buttonStart]
+			for _, bl := range row {
+				target := 1 + bl.x
+				if rb.width() < target {
+					rb.padTo(target, surfaceStyle)
+				}
+				style := st(Colors.Text, Colors.Elev)
+				if bl.b.primary {
+					style = stBold(Colors.Amber, Colors.Elev)
+				}
+				x := rb.width()
+				rb.add(buttonText(bl.b), style)
+				if rb.width() > x {
+					f.Hits = append(f.Hits, Hit{
+						Kind: HitButton,
+						ID:   bl.b.id,
+						Rect: Rect{X: g.PreviewX + x, Y: g.MainY + i, W: rb.width() - x, H: 1},
+					})
+				}
+			}
+		}
+		rb.fill(surfaceStyle)
+		sep := st(Colors.Border, Colors.Surface).Render("│")
+		rows[i] = lb.String() + sep + rb.String()
+	}
+	return rows
+}
+
+func (m *Model) renderListLine(lb *lineBuilder, ln listLine, screenRow int, g geometry, f *Frame, mainH int, now time.Time) {
+	bg := st(Colors.Text, Colors.Bg)
+	switch ln.kind {
+	case lineGroup:
+		lb.add("  ", bg)
+		lb.add(ln.text, st(Colors.Dim, Colors.Bg))
+		lb.fill(bg)
+		return
+	case lineSkeleton:
+		lb.add("  ", bg)
+		lb.add(ln.text, st(Colors.Border, Colors.Bg))
+		lb.fill(bg)
+		return
+	}
+	selected := ln.item == m.cursor[m.view]
+	rowBg := Colors.Bg
+	if selected {
+		rowBg = Colors.Elev
+	}
+	style := st(Colors.Text, rowBg)
+	if selected {
+		style = stBold(Colors.Text, rowBg)
+	}
+	dim := st(Colors.Dim, rowBg)
+	muted := st(Colors.Muted, rowBg)
+	if selected {
+		lb.add("▌", st(Colors.Cyan, rowBg))
+	} else {
+		lb.add(" ", st(Colors.Text, rowBg))
+	}
+	switch m.view {
+	case ViewApps:
+		items := m.visibleApps()
+		if ln.item < 0 || ln.item >= len(items) {
+			lb.fill(style)
+			return
+		}
+		a := items[ln.item]
+		arrow := st(Colors.Dim, rowBg)
+		if selected {
+			arrow = st(Colors.Cyan, rowBg)
+		}
+		lb.add("▸ ", arrow)
+		// badges
+		badgeW := 0
+		for _, b := range a.Badges() {
+			badgeW += swidth(b) + 1
+		}
+		srcBudget := (g.ListW - lb.width() - badgeW - 4) / 3
+		if srcBudget > 28 {
+			srcBudget = 28
+		}
+		if srcBudget < 0 {
+			srcBudget = 0
+		}
+		nameBudget := g.ListW - lb.width() - badgeW - srcBudget - 3
+		if nameBudget < 4 {
+			nameBudget = 4
+		}
+		lb.add(truncatePlain(a.Name, nameBudget), style)
+		for _, b := range a.Badges() {
+			lb.add(" ", st(Colors.Text, rowBg))
+			lb.add(b, badgeStyleOn(b, rowBg))
+		}
+		if srcBudget > 0 {
+			src := a.Source
+			if len(src) > srcBudget {
+				src = truncatePlain(src, srcBudget)
+			}
+			lb.add(" ", st(Colors.Text, rowBg))
+			pad := g.ListW - 1 - srcBudget - lb.width()
+			if pad > 0 {
+				lb.add(spaces(pad), style)
+			}
+			lb.add(truncatePlain(src, srcBudget), dim)
+		}
+	case ViewPlaces:
+		items := m.visiblePlaces()
+		if ln.item < 0 || ln.item >= len(items) {
+			lb.fill(style)
+			return
+		}
+		p := items[ln.item]
+		arrow := st(Colors.Dim, rowBg)
+		if selected {
+			arrow = st(Colors.Cyan, rowBg)
+		}
+		lb.add("▸ ", arrow)
+		noteW := 0
+		if p.Note != "" {
+			noteW = swidth(p.Note) + 1
+		}
+		pathBudget := (g.ListW - lb.width() - noteW) / 2
+		if pathBudget > 40 {
+			pathBudget = 40
+		}
+		if pathBudget < 6 {
+			pathBudget = 6
+		}
+		nameBudget := g.ListW - lb.width() - noteW - pathBudget - 2
+		if nameBudget < 4 {
+			nameBudget = 4
+		}
+		lb.add(truncatePlain(p.Name, nameBudget), style)
+		if p.Note != "" {
+			lb.add(" ", style)
+			lb.add(p.Note, muted)
+		}
+		src := formatPathShort(p.Path, m.opts.Paths.Home)
+		pad := g.ListW - 1 - pathBudget - lb.width()
+		if pad > 0 {
+			lb.add(spaces(pad), style)
+		}
+		if lb.width() < g.ListW-1 {
+			lb.add(truncatePlain(src, pathBudget), dim)
+		}
+	case ViewFiles:
+		items := m.visibleFiles()
+		if ln.item < 0 || ln.item >= len(items) {
+			lb.fill(style)
+			return
+		}
+		e := items[ln.item]
+		prefixStyle := st(Colors.Blue, rowBg)
+		nameStyle := style
+		switch {
+		case e.IsDir || e.IsParent:
+			lb.add("▸ ", prefixStyle)
+		default:
+			lb.add("  ", style)
+		}
+		if e.Hidden {
+			nameStyle = st(Colors.Dim, rowBg)
+			if selected {
+				nameStyle = stBold(Colors.Text, rowBg)
+			}
+		}
+		meta := ""
+		if e.IsParent {
+			meta = "上级目录"
+		} else if e.HasInfo {
+			var parts []string
+			if !e.IsDir {
+				parts = append(parts, format.Size(e.Size))
+			}
+			parts = append(parts, format.Ago(e.ModTime, now))
+			meta = strings.Join(parts, " · ")
+		}
+		metaW := swidth(meta)
+		nameBudget := g.ListW - lb.width() - 2
+		if metaW > 0 {
+			nameBudget -= metaW + 1
+		}
+		if nameBudget < 4 {
+			nameBudget = 4
+		}
+		display := e.DisplayName()
+		if e.IsSymlink && !e.IsDir {
+			display += "@"
+		}
+		lb.add(truncatePlain(display, nameBudget), nameStyle)
+		if metaW > 0 {
+			metaX := g.ListW - 1 - metaW
+			if metaX > lb.width() {
+				lb.padTo(metaX, st(Colors.Text, rowBg))
+			} else {
+				lb.add(" ", st(Colors.Text, rowBg))
+			}
+			if lb.width() < g.ListW-1 {
+				lb.add(meta, dim)
+			}
+		}
+	}
+	lb.fill(st(Colors.Text, rowBg))
+	if ln.item >= 0 && ln.item < m.itemCount(m.view) {
+		f.Hits = append(f.Hits, Hit{
+			Kind:  HitRow,
+			ID:    m.itemKey(m.view, ln.item),
+			Item:  m.itemKey(m.view, ln.item),
+			Index: ln.item,
+			Rect:  Rect{X: 0, Y: g.MainY + screenRow, W: g.ListW, H: 1},
+		})
+	}
+}
+
+func formatPathShort(p, home string) string {
+	if home == "" {
+		return p
+	}
+	h := filepath.Clean(home)
+	if p == h {
+		return "~"
+	}
+	if strings.HasPrefix(p, h+string(filepath.Separator)) {
+		return "~" + p[len(h):]
+	}
+	return p
+}
+
+func badgeStyleOn(label string, bg lipgloss.Color) lipgloss.Style {
+	switch label {
+	case "GUI":
+		return stBold(Colors.Teal, bg)
+	case "CLI":
+		return st(Colors.Muted, bg)
+	case "LNX", "书签", "目录":
+		return st(Colors.Blue, bg)
+	case "WIN", "盘符":
+		return stBold(Colors.Amber, bg)
+	case "二进制":
+		return st(Colors.Red, bg)
+	case "隐藏":
+		return st(Colors.Dim, bg)
+	case "链接":
+		return st(Colors.Cyan, bg)
+	}
+	return st(Colors.Muted, bg)
+}
+
+// Button packing -------------------------------------------------------------
+
+type btnLayout struct {
+	b buttonSpec
+	x int // x offset inside the preview pane content (after the leading pad)
+	w int
+}
+
+func shortKey(key string) string {
+	switch key {
+	case "Enter":
+		return "⏎"
+	case "Ctrl+Enter":
+		return "⌃⏎"
+	}
+	return key
+}
+
+func buttonText(b buttonSpec) string {
+	return " " + b.label + " " + shortKey(b.key) + " "
+}
+
+// packButtons lays buttons out left to right, wrapping onto a new row when
+// the next button would exceed maxW.
+func packButtons(buttons []buttonSpec, maxW int) [][]btnLayout {
+	var rows [][]btnLayout
+	var cur []btnLayout
+	x := 0
+	for _, b := range buttons {
+		w := swidth(buttonText(b))
+		if len(cur) > 0 && x+w > maxW {
+			rows = append(rows, cur)
+			cur = nil
+			x = 0
+		}
+		if len(cur) > 0 {
+			x++ // one space gap
+		}
+		cur = append(cur, btnLayout{b: b, x: x, w: w})
+		x += w
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	return rows
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// Preview pane builders ------------------------------------------------------
+
+type kvPair struct{ key, value string }
+
+type pStyle int
+
+const (
+	pNormal pStyle = iota
+	pMuted
+	pDim
+	pDir
+	pWarn
+)
+
+type pLine struct {
+	text  string
+	style pStyle
+}
+
+type buttonSpec struct {
+	id      string
+	label   string
+	key     string
+	primary bool
+}
+
+type previewPane struct {
+	title   string
+	badges  []string
+	kv      []kvPair
+	body    []pLine
+	hint    string
+	buttons []buttonSpec
+}
+
+func pLineStyle(ps pStyle, bg lipgloss.Color) lipgloss.Style {
+	switch ps {
+	case pDir:
+		return st(Colors.Blue, bg)
+	case pDim:
+		return st(Colors.Dim, bg)
+	case pMuted:
+		return st(Colors.Muted, bg)
+	case pWarn:
+		return st(Colors.Amber, bg)
+	default:
+		return st(Colors.Text, bg)
+	}
+}
+
+func (m *Model) previewForRender() files.Preview {
+	if m.selectionKey() == m.previewKey {
+		return m.preview
+	}
+	return m.computePreview()
+}
+
+func (m *Model) buildPreviewPane(g geometry, now time.Time) previewPane {
+	switch m.view {
+	case ViewApps:
+		if a, ok := m.selectedApp(); ok {
+			return m.appPreview(a, now)
+		}
+		return previewPane{title: "启动台", hint: "没有可预览的程序"}
+	case ViewPlaces:
+		if p, ok := m.selectedPlace(); ok {
+			return m.placePreview(p, now)
+		}
+		return previewPane{title: "目录", hint: "没有可预览的目录"}
+	default:
+		return m.filesPreview(g, now)
+	}
+}
+
+func (m *Model) appPreview(a apps.App, now time.Time) previewPane {
+	p := previewPane{title: a.Name, badges: a.Badges()}
+	kind := "GUI · Linux 应用"
+	if a.IsWindows() {
+		kind = "GUI · Windows 程序"
+	} else if a.Type == apps.TypeCLI {
+		kind = "CLI · Linux 命令"
+	}
+	p.kv = append(p.kv, kvPair{"类型", kind})
+	p.kv = append(p.kv, kvPair{"命令", a.CommandLine()})
+	src := a.SourcePath
+	if src == "" {
+		src = a.Source
+	}
+	p.kv = append(p.kv, kvPair{"来源", src})
+	extra := a.ExtraArgs
+	if extra == "" {
+		extra = "—（~/.config/run-selector/config.conf）"
+	}
+	p.kv = append(p.kv, kvPair{"额外参数", extra})
+	e := m.usage[a.UsageKey()]
+	usage := "尚未启动"
+	if e.Count > 0 {
+		usage = fmt.Sprintf("%d 次 · 上次 %s", e.Count, format.Ago(e.Last, now))
+	}
+	p.kv = append(p.kv, kvPair{"启动", usage})
+	p.kv = append(p.kv, kvPair{"缓存", m.appCountLabel()})
+	if a.IsWindows() && a.Target != "" {
+		p.body = append(p.body, pLine{"目标: " + a.Target, pMuted})
+	}
+	if a.ExecRaw != "" && a.ExecRaw != a.CommandLine() {
+		p.body = append(p.body, pLine{"Exec: " + a.ExecRaw, pDim})
+	}
+	p.hint = "Enter 启动 · Ctrl+Enter 打开位置 · e 编辑参数"
+	p.buttons = []buttonSpec{
+		{"app:start", "启动", "Enter", true},
+		{"app:reveal", "打开位置", "Ctrl+Enter", false},
+		{"app:edit", "编辑参数", "e", false},
+	}
+	return p
+}
+
+func (m *Model) placePreview(pl places.Place, now time.Time) previewPane {
+	p := previewPane{title: pl.Name}
+	p.badges = []string{pl.Group.Label()}
+	if _, ok := win.MountToDrive(pl.Path); ok {
+		p.badges = append([]string{"WIN"}, p.badges...)
+	}
+	winPath := m.winPathOf(pl.Path)
+	p.kv = append(p.kv, kvPair{"WSL 路径", pl.Path})
+	if winPath != "" {
+		p.kv = append(p.kv, kvPair{"Windows 路径", winPath})
+	}
+	pv := m.dirPreviewCached(pl.Path, pl.Name)
+	if pv.Kind == files.PreviewError {
+		p.kv = append(p.kv, kvPair{"内容", "无法读取：" + pv.Message})
+	} else {
+		p.kv = append(p.kv, kvPair{"内容", pv.Dir.CountLabel()})
+	}
+	last := "—"
+	if v, ok := m.visits[pl.Path]; ok && !v.Last.IsZero() {
+		last = format.Ago(v.Last, now)
+	} else if !pl.Last.IsZero() {
+		last = format.Ago(pl.Last, now)
+	}
+	p.kv = append(p.kv, kvPair{"最近访问", last})
+	if pv.Kind == files.PreviewDir {
+		p.body = append(p.body, pLine{"目录预览", pDim})
+		p.body = append(p.body, dirTopLines(pv)...)
+	}
+	hint := "Ctrl+Enter → 在 Windows 资源管理器打开"
+	if winPath != "" {
+		hint += " " + winPath
+	}
+	p.hint = hint
+	p.buttons = []buttonSpec{
+		{"place:enter", "进入", "Enter", true},
+		{"place:explorer", "资源管理器", "Ctrl+Enter", false},
+		{"place:bookmark", "收藏", "b", false},
+	}
+	return p
+}
+
+func (m *Model) dirPreviewCached(path, name string) files.Preview {
+	if st, ok := m.statsCache[path]; ok {
+		p := files.Preview{Path: path, Name: name, IsDir: true, Kind: files.PreviewDir, Dir: st}
+		if st.Err != nil {
+			p.Kind = files.PreviewError
+			p.Message = st.Err.Error()
+		}
+		return p
+	}
+	p := m.dirPreview(path, name, false)
+	m.statsCache[path] = p.Dir
+	return p
+}
+
+func dirTopLines(pv files.Preview) []pLine {
+	var out []pLine
+	for _, e := range pv.Dir.Top {
+		if e.IsDir {
+			out = append(out, pLine{"▸ " + e.Name + "/", pDir})
+			continue
+		}
+		line := "  " + e.Name
+		if e.HasInfo {
+			line += "  " + format.Size(e.Size)
+		}
+		out = append(out, pLine{line, pNormal})
+	}
+	if len(pv.Dir.Top) == 0 {
+		out = append(out, pLine{"  （空目录）", pDim})
+	}
+	return out
+}
+
+func extBadge(name string) string {
+	ext := strings.TrimPrefix(filepath.Ext(name), ".")
+	if ext == "" || len(ext) > 5 {
+		return ""
+	}
+	return strings.ToUpper(ext)
+}
+
+func (m *Model) filesPreview(g geometry, now time.Time) previewPane {
+	e, ok := m.selectedEntry()
+	if !ok {
+		p := previewPane{title: "文件"}
+		if m.fileErr != nil {
+			p.kv = append(p.kv, kvPair{"错误", m.fileErr.Error()})
+		} else {
+			p.kv = append(p.kv, kvPair{"目录", "（空）"})
+		}
+		p.hint = "q 退出 · b 收藏当前目录"
+		p.buttons = []buttonSpec{{"file:explorer", "资源管理器", "Ctrl+Enter", true}}
+		return p
+	}
+	pv := m.previewForRender()
+	p := previewPane{title: e.DisplayName()}
+	switch {
+	case e.IsParent:
+		p.badges = []string{"目录", "上级"}
+	case e.IsDir:
+		p.badges = []string{"目录"}
+	default:
+		if e.IsSymlink {
+			p.badges = append(p.badges, "链接")
+		}
+		if e.Hidden {
+			p.badges = append(p.badges, "隐藏")
+		}
+		if pv.Kind == files.PreviewBinary {
+			p.badges = append(p.badges, "二进制")
+		} else if b := extBadge(e.Name); b != "" {
+			p.badges = append(p.badges, b)
+		}
+	}
+	if pv.Mode != "" {
+		// metadata below
+	}
+	switch pv.Kind {
+	case files.PreviewError:
+		if e.IsParent || e.IsDir {
+			p.kv = append(p.kv, kvPair{"内容", "无法读取"})
+		} else {
+			p.kv = append(p.kv, kvPair{"大小", format.Size(pv.Size)})
+		}
+		p.kv = append(p.kv, kvPair{"错误", pv.Message})
+	case files.PreviewDir:
+		p.kv = append(p.kv, kvPair{"内容", pv.Dir.CountLabel()})
+		p.kv = append(p.kv, kvPair{"修改", format.Stamp(pv.ModTime) + " · " + format.Ago(pv.ModTime, now)})
+		p.kv = append(p.kv, kvPair{"权限", pv.Mode})
+		p.body = append(p.body, pLine{"目录预览", pDim})
+		p.body = append(p.body, dirTopLines(pv)...)
+	default:
+		size := format.Size(pv.Size)
+		if pv.Kind == files.PreviewText {
+			lines := pv.LineCount
+			suffix := ""
+			if pv.Truncated {
+				suffix = "+"
+			}
+			size = fmt.Sprintf("%s · %d%s 行", size, lines, suffix)
+		}
+		p.kv = append(p.kv, kvPair{"大小", size})
+		p.kv = append(p.kv, kvPair{"修改", format.Stamp(pv.ModTime) + " · " + format.Ago(pv.ModTime, now)})
+		p.kv = append(p.kv, kvPair{"权限", pv.Mode})
+		switch pv.Kind {
+		case files.PreviewText:
+			for _, l := range pv.Lines {
+				p.body = append(p.body, pLine{l, pNormal})
+			}
+			if pv.Truncated {
+				p.body = append(p.body, pLine{"… 已截断（仅预览前 40 行 / 64KB）", pDim})
+			}
+		case files.PreviewBinary:
+			p.body = append(p.body, pLine{pv.Message, pWarn})
+			p.body = append(p.body, pLine{"按 w 用 Windows 默认程序打开", pDim})
+		case files.PreviewEmpty:
+			p.body = append(p.body, pLine{"（空文件）", pDim})
+		}
+	}
+	if e.IsParent || e.IsDir {
+		p.hint = "Ctrl+Enter 在 Windows 资源管理器打开"
+	} else {
+		p.hint = "w 用 Windows 默认程序打开 · Y 复制 Windows 路径"
+	}
+	p.buttons = []buttonSpec{
+		{"file:explorer", "资源管理器", "Ctrl+Enter", true},
+		{"file:openwin", "Windows 打开", "w", false},
+		{"file:copy", "复制路径", "Y", false},
+	}
+	return p
+}
+
+// Modal (delete bookmark confirmation) --------------------------------------
+
+func renderModal(m *Model, g geometry, f *Frame) []string {
+	rows := make([]string, g.MainH)
+	bg := st(Colors.Text, Colors.Bg)
+	for i := range rows {
+		lb := newLine(g.W)
+		lb.fill(bg)
+		rows[i] = lb.String()
+	}
+	cs := m.confirm
+	if cs == nil {
+		return rows
+	}
+	title := " 删除书签"
+	line1 := " 确认删除书签「" + cs.bookmark.Name + "」？"
+	line2 := " " + cs.bookmark.Path
+	contentW := swidth(line1)
+	if w := swidth(line2); w > contentW {
+		contentW = w
+	}
+	if w := swidth(title); w > contentW {
+		contentW = w
+	}
+	if contentW > g.W-4 {
+		contentW = g.W - 4
+	}
+	if contentW < 10 {
+		contentW = 10
+	}
+	x := (g.W - contentW) / 2
+	if x < 0 {
+		x = 0
+	}
+	start := (g.MainH - 5) / 2
+	if start < 0 {
+		start = 0
+	}
+	elev := st(Colors.Text, Colors.Elev)
+	put := func(row int, text string, style lipgloss.Style) {
+		if row < 0 || row >= g.MainH {
+			return
+		}
+		lb := newLine(g.W)
+		lb.padTo(x, bg)
+		lb.limit = x + contentW
+		lb.add(text, style)
+		lb.limit = g.W
+		lb.fill(bg)
+		rows[row] = lb.String()
+	}
+	put(start, " "+padRight("删除书签", contentW-1), stBold(Colors.Amber, Colors.Elev))
+	put(start+1, line1, elev)
+	put(start+2, line2, st(Colors.Dim, Colors.Elev))
+	// Button row with hit rectangles.
+	if start+3 < g.MainH {
+		lb := newLine(g.W)
+		lb.padTo(x, bg)
+		lb.limit = x + contentW
+		lb.add(" ", elev)
+		bx := lb.width()
+		lb.add(" 删除 y / Enter ", stBold(Colors.Red, Colors.Elev))
+		f.Hits = append(f.Hits, Hit{Kind: HitButton, ID: "confirm:yes", Rect: Rect{X: bx, Y: g.MainY + start + 3, W: lb.width() - bx, H: 1}})
+		lb.add(" ", elev)
+		bx = lb.width()
+		lb.add(" 取消 n / Esc ", st(Colors.Text, Colors.Elev))
+		lb.limit = g.W
+		f.Hits = append(f.Hits, Hit{Kind: HitButton, ID: "confirm:no", Rect: Rect{X: bx, Y: g.MainY + start + 3, W: lb.width() - bx, H: 1}})
+		lb.fill(bg)
+		rows[start+3] = lb.String()
+	}
+	return rows
+}
+
+// Help overlay ---------------------------------------------------------------
+
+type helpSeg struct {
+	text  string
+	style lipgloss.Style
+}
+
+func helpColumnLines(sections []helpSection, colW int, compact bool) [][]helpSeg {
+	var lines [][]helpSeg
+	bg := Colors.Bg
+	keyW := colW * 52 / 100
+	if keyW < 10 {
+		keyW = 10
+	}
+	if keyW > 22 {
+		keyW = 22
+	}
+	for si, sec := range sections {
+		if si > 0 && !compact {
+			lines = append(lines, nil)
+		}
+		lines = append(lines, []helpSeg{{sec.title, stBold(Colors.Cyan, bg)}})
+		for _, row := range sec.rows {
+			line := []helpSeg{
+				{padRight(row.keys, keyW) + " ", st(Colors.Cyan, bg)},
+				{row.desc, st(Colors.Muted, bg)},
+			}
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func helpRows(m *Model, g geometry, f *Frame, now time.Time) []string {
+	inner := g.W - 2
+	ncols := 1
+	switch {
+	case g.W >= 100:
+		ncols = 3
+	case g.W >= 60:
+		ncols = 2
+	}
+	colW := inner/ncols - 2
+	if colW < 16 {
+		colW = 16
+	}
+	var groups [][]helpSection
+	switch ncols {
+	case 3:
+		groups = [][]helpSection{
+			{helpSections[0]},
+			{helpSections[1], helpSections[4]},
+			{helpSections[2], helpSections[3]},
+		}
+	case 2:
+		groups = [][]helpSection{
+			{helpSections[0], helpSections[4]},
+			{helpSections[1], helpSections[2], helpSections[3]},
+		}
+	default:
+		groups = [][]helpSection{helpSections}
+	}
+	colLines := make([][][]helpSeg, len(groups))
+	maxRows := 0
+	for i, gs := range groups {
+		colLines[i] = helpColumnLines(gs, colW, ncols > 1)
+		if len(colLines[i]) > maxRows {
+			maxRows = len(colLines[i])
+		}
+	}
+	bg := st(Colors.Text, Colors.Bg)
+	rows := make([]string, 0, g.MainH)
+	for r := 0; r < g.MainH; r++ {
+		if r >= maxRows && ncols > 1 {
+			lb := newLine(g.W)
+			lb.fill(bg)
+			rows = append(rows, lb.String())
+			continue
+		}
+		lb := newLine(g.W)
+		for ci := 0; ci < ncols; ci++ {
+			colX := 1 + ci*(colW+2)
+			limit := colX + colW
+			if limit > g.W-1 {
+				limit = g.W - 1
+			}
+			lb.limit = limit
+			if lb.width() < colX {
+				lb.padTo(colX, bg)
+			}
+			if r < len(colLines[ci]) {
+				for _, seg := range colLines[ci][r] {
+					lb.add(seg.text, seg.style)
+				}
+			}
+		}
+		lb.limit = g.W
+		lb.fill(bg)
+		rows = append(rows, lb.String())
+	}
+	return rows
+}
+
+// formatAgoShort is a tiny indirection so actions.go doesn't need format.
+func formatAgoShort(t, now time.Time) string { return format.Ago(t, now) }
