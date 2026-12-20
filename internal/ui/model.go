@@ -362,6 +362,9 @@ func (m *Model) SetSize(w, h int) {
 	}
 	m.width, m.height = w, h
 	m.frame = nil
+	m.cancelPointerDrag()
+	m.clearHover()
+	m.lastClick = clickInfo{}
 }
 
 // frameData returns the frame for the current model state, building one if
@@ -1450,6 +1453,7 @@ func (m *Model) setCursor(idx int) {
 }
 
 func (m *Model) onFilterChanged() {
+	m.cancelPointerDrag()
 	m.cursor[m.view] = 0
 	// In the Files view the parent row always survives filtering; when a
 	// query is active, select the first real match so Enter opens it
@@ -1472,6 +1476,7 @@ func (m *Model) onViewChanged() {
 func (m *Model) setView(v View) tea.Cmd {
 	m.help = false
 	m.view = v
+	m.cancelPointerDrag()
 	m.clearSelection()
 	m.clearHover()
 	m.clampCursor()
@@ -1487,6 +1492,7 @@ func (m *Model) switchView(delta int) tea.Cmd {
 func (m *Model) openHelp() {
 	m.helpPrev = m.view
 	m.help = true
+	m.cancelPointerDrag()
 	m.clearSelection()
 	m.clearHover()
 }

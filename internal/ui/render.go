@@ -636,6 +636,7 @@ func mainRows(cv *canvas, m *Model, g geometry, f *Frame, now time.Time) {
 			f.PreviewMax = 0
 		}
 		f.PreviewAt = clampInt(m.previewScroll, 0, f.PreviewMax)
+		m.previewScroll = f.PreviewAt
 		f.PreviewBody = Rect{X: g.PreviewX, Y: g.MainY + bodyStart, W: g.PreviewW, H: bodyH}
 		previewOverflow = f.PreviewMax > 0 && bodyH > 0
 	}
@@ -726,9 +727,14 @@ func mainRows(cv *canvas, m *Model, g geometry, f *Frame, now time.Time) {
 			thumbOff = top * (mainH - thumbH) / maxTop
 		}
 		thumbY := g.MainY + thumbOff
-		hoverThumb := m.hovered(HitScrollbar, "scroll:list:thumb") || m.dragMode == dragListThumb
+		dragging := m.dragMode == dragListThumb
+		hoverThumb := m.hovered(HitScrollbar, "scroll:list:thumb") || dragging
+		hoverTrack := m.hovered(HitScrollbar, "scroll:list:track") || dragging
 		trackP := st(Colors.Border, Colors.Bg)
 		thumbP := st(Colors.Dim, Colors.Bg)
+		if hoverTrack {
+			trackP = st(Colors.Muted, Colors.Bg)
+		}
 		if hoverThumb {
 			thumbP = st(Colors.Cyan, Colors.Bg)
 		}
@@ -766,9 +772,14 @@ func mainRows(cv *canvas, m *Model, g geometry, f *Frame, now time.Time) {
 		}
 		bodyTop := g.MainY + bodyStart
 		thumbY := bodyTop + thumbOff
-		hoverThumb := m.hovered(HitScrollbar, "scroll:preview:thumb") || m.dragMode == dragPreviewThumb
+		dragging := m.dragMode == dragPreviewThumb
+		hoverThumb := m.hovered(HitScrollbar, "scroll:preview:thumb") || dragging
+		hoverTrack := m.hovered(HitScrollbar, "scroll:preview:track") || dragging
 		trackP := st(Colors.Border, Colors.Surface)
 		thumbP := st(Colors.Dim, Colors.Surface)
+		if hoverTrack {
+			trackP = st(Colors.Muted, Colors.Surface)
+		}
 		if hoverThumb {
 			thumbP = st(Colors.Cyan, Colors.Surface)
 		}

@@ -435,6 +435,7 @@ func (m *Model) requestDeleteBookmark() tea.Cmd {
 	if p.Group != places.GroupBookmark {
 		return m.setToast("只有书签可以删除（d）", ToastInfo)
 	}
+	m.cancelPointerDrag()
 	m.confirm = &confirmState{bookmark: bookmarkRef{Name: p.Name, Path: p.Path}}
 	return nil
 }

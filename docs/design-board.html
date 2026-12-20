@@ -590,7 +590,7 @@ kbd.hot { color: var(--ink-amber); border-color: rgba(242, 178, 76, 0.5); }
             <div class="key-row"><span>双击列表行</span><span class="ks">默认动作（同 Enter）</span></div>
             <div class="key-row"><span>左键拖拽文本</span><span class="ks">高亮选区，松开复制 + 「已复制 N 字符」</span></div>
             <div class="key-row"><span>右键</span><span class="ks">上下文菜单（↑↓/j/k Enter Esc · 滚轮滚动）</span></div>
-            <div class="key-row"><span>滚轮 / 滚动条</span><span class="ks">按指针滚动；点轨道跳转 · 拖滑块比例滚动</span></div>
+            <div class="key-row"><span>滚轮 / 滚动条</span><span class="ks">按指针滚动；点轨道跳转 · 拖轨道/滑块比例滚动</span></div>
             <div class="key-row"><span>确认框</span><span class="ks"><kbd>y</kbd>/<kbd>Enter</kbd> 确认 · <kbd>n</kbd>/<kbd>Esc</kbd> 取消</span></div>
             <div class="key-row"><span>Ctrl+Shift+Y</span><span class="ks">终端不支持时折叠为 Ctrl+Y，用预览按钮复制 WSL</span></div>
           </div>
@@ -613,13 +613,13 @@ kbd.hot { color: var(--ink-amber); border-color: rgba(242, 178, 76, 0.5); }
     </div>
     <div class="card dark">
       <div class="mouse-table">
-        <div class="mouse-row"><span class="act">悬停</span><span class="res">行 / 页签 / 徽标 / 面包屑 / 预览按钮 / 底部按键提示 / 滚动条滑块高亮；不改选中行、不做 I/O，目标不变复用上一帧</span></div>
+        <div class="mouse-row"><span class="act">悬停</span><span class="res">行 / 页签 / 徽标 / 面包屑 / 预览按钮 / 底部按键提示 / 滚动条轨道与滑块高亮；不改选中行、不做 I/O，目标不变复用上一帧</span></div>
         <div class="mouse-row"><span class="act">单击列表行 / 页签 / 徽标 / 面包屑</span><span class="res">选中并刷新预览、切换视图、切换筛选（含 EXE）、跳到该级目录（页签上的 1/2/3 只是标签，键盘用 Tab）</span></div>
         <div class="mouse-row"><span class="act">双击列表行</span><span class="res">执行默认动作：启动程序 / 进入目录 / 打开文件（与 Enter 一致，同一行 400ms 内）</span></div>
         <div class="mouse-row"><span class="act">单击预览区按钮 / 底部按键提示</span><span class="res">启动 / 打开位置 / 编辑参数 / 进入 / 资源管理器 / Windows 打开 / 复制 Win 路径 / 复制 WSL 路径；底部提示同对应按键（帮助层的关闭/切换/退出提示也可点）</span></div>
         <div class="mouse-row"><span class="act">左键按住拖拽</span><span class="res">在列表 / 预览 / 帮助层 / 右键菜单 / 顶栏选区并高亮，松开复制 + <code>已复制 N 字符</code>；支持 CJK 双宽；阈值 2 格，未超过阈值仍是单击</span></div>
         <div class="mouse-row"><span class="act">右键</span><span class="res">指针处上下文菜单：行 → 该项动作（应用/目录/文件各自菜单，禁用项灰显）；预览 → 选中项动作；页签/顶栏/空白 → 视图切换、帮助、刷新、退出；↑↓/j/k/Enter/Esc、滚轮滚动长菜单、点击外部关闭</span></div>
-        <div class="mouse-row"><span class="act">滚轮 / 滚动条</span><span class="res">按指针滚动列表 / 预览 / 长菜单；内容溢出时右缘显示滚动条：点轨道比例跳转、拖滑块比例滚动（列表对应首行选中，预览对应 previewScroll）</span></div>
+        <div class="mouse-row"><span class="act">滚轮 / 滚动条</span><span class="res">按指针滚动列表 / 预览 / 长菜单；内容溢出时右缘显示滚动条：点轨道比例跳转并继续拖动，按住轨道/滑块拖动均比例滚动（列表对应首行选中，预览对应 previewScroll）；resize/列表变短自动钳制</span></div>
         <div class="mouse-row"><span class="act">模态与终端</span><span class="res">确认框 / 帮助层 / 右键菜单打开时只有自身控件可点；开启 mouse reporting 后原生拖选按住 Shift；右键粘贴冲突用 Ctrl+Shift+V 或 --no-mouse；--mouse-motion cell 可只上报拖拽</span></div>
       </div>
     </div>

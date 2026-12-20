@@ -22,7 +22,10 @@ const (
 	dragClickOnly
 )
 
-// scrollbarDrag remembers the geometry captured when a thumb drag starts.
+// scrollbarDrag remembers the geometry captured when a scrollbar drag starts.
+// Track/thumb geometry can change while dragging (list refresh, preview load),
+// so motion re-reads the live bar from the current frame and only the target
+// and pointer grab offset are authoritative here.
 type scrollbarDrag struct {
 	target   ScrollTarget
 	trackTop int
@@ -30,6 +33,22 @@ type scrollbarDrag struct {
 	thumbH   int
 	maxTop   int
 	grab     int // pointer offset from the thumb top at press time
+}
+
+// cancelPointerDrag aborts an in-flight press/drag without firing a click.
+func (m *Model) cancelPointerDrag() {
+	m.leftDown = false
+	m.dragMode = dragNone
+	m.dragBar = scrollbarDrag{}
+	m.pressHitV = false
+}
+
+// scrollbarHitID builds the stable hit id for a scrollbar part.
+func scrollbarHitID(target ScrollTarget, part string) string {
+	if target == ScrollPreview {
+		return "scroll:preview:" + part
+	}
+	return "scroll:list:" + part
 }
 
 func absInt(v int) int {
@@ -102,9 +121,7 @@ func (m *Model) updateHover(f *Frame, x, y int) bool {
 		case HitRow, HitTab, HitChip, HitCrumb, HitButton, HitHint:
 			kind, id = hit.Kind, hit.ID
 		case HitScrollbar:
-			if strings.HasSuffix(hit.ID, ":thumb") {
-				kind, id = hit.Kind, hit.ID
-			}
+			kind, id = hit.Kind, hit.ID
 		}
 	}
 	if m.hoverKind == kind && m.hoverID == id {
@@ -122,7 +139,18 @@ func (m *Model) handleMotion(msg tea.MouseMsg) tea.Cmd {
 	if m.leftDown {
 		switch m.dragMode {
 		case dragListThumb, dragPreviewThumb:
-			if !m.dragThumbTo(msg.Y) {
+			bar, ok := m.liveDragBar(f)
+			if !ok {
+				// The bar disappeared (list shrunk/resized): stop the drag
+				// instead of mapping against stale geometry.
+				m.cancelPointerDrag()
+				if m.updateHover(f, msg.X, msg.Y) {
+					return nil
+				}
+				m.reuseView = true
+				return nil
+			}
+			if !m.dragThumbToBar(bar, msg.Y) {
 				m.reuseView = true
 			}
 			return nil
@@ -193,9 +221,7 @@ func (m *Model) handleRightPress(msg tea.MouseMsg) {
 	f := m.frameData()
 	m.clearSelection()
 	m.clearHover()
-	m.leftDown = false
-	m.dragMode = dragNone
-	m.pressHitV = false
+	m.cancelPointerDrag()
 
 	// Right-click on a row selects that row before opening its menu.
 	if hit := f.HitAt(msg.X, msg.Y); hit != nil && hit.Kind == HitRow {
@@ -223,6 +249,7 @@ func (m *Model) handleLeftPress(msg tea.MouseMsg) {
 	m.pressX, m.pressY = msg.X, msg.Y
 	m.pressHitV = false
 	m.dragMode = dragNone
+	m.dragBar = scrollbarDrag{}
 	m.clearHover()
 
 	if m.confirm != nil {
@@ -262,31 +289,41 @@ func (m *Model) handleLeftPress(msg tea.MouseMsg) {
 	if hit := f.HitAt(msg.X, msg.Y); hit != nil && hit.Kind == HitScrollbar {
 		m.pressHit = *hit
 		m.pressHitV = true
-		if strings.HasSuffix(hit.ID, ":thumb") {
-			bar := f.ListBar
-			mode := dragListThumb
-			if strings.HasPrefix(hit.ID, "scroll:preview") {
-				bar = f.PreviewBar
-				mode = dragPreviewThumb
-			}
-			m.dragBar = scrollbarDrag{
-				target:   bar.Target,
-				trackTop: bar.Track.Y,
-				trackH:   bar.Track.H,
-				thumbH:   bar.Thumb.H,
-				maxTop:   bar.MaxTop,
-				grab:     msg.Y - bar.Thumb.Y,
-			}
-			m.dragMode = mode
+		m.lastClick = clickInfo{}
+		bar := f.ListBar
+		mode := dragListThumb
+		if strings.HasPrefix(hit.ID, "scroll:preview") {
+			bar = f.PreviewBar
+			mode = dragPreviewThumb
+		}
+		if !bar.Visible || bar.Track.Empty() {
+			m.dragMode = dragClickOnly
+			m.pressHitV = false
 			return
 		}
-		// Track click: jump proportionally, centered on the pointer.
-		if strings.HasPrefix(hit.ID, "scroll:preview") {
-			m.clickScrollbarTrack(f.PreviewBar, msg.Y)
-		} else {
-			m.clickScrollbarTrack(f.ListBar, msg.Y)
+		grab := msg.Y - bar.Thumb.Y
+		if !strings.HasSuffix(hit.ID, ":thumb") {
+			// Pressing the track jumps immediately and then keeps acting as
+			// a thumb drag, so pressing anywhere on the scrollbar and
+			// dragging scrolls continuously instead of only jumping once.
+			grab = bar.Thumb.H / 2
+			m.clickScrollbarTrack(bar, msg.Y)
 		}
-		m.dragMode = dragClickOnly
+		if grab < 0 {
+			grab = 0
+		}
+		if grab >= bar.Thumb.H {
+			grab = bar.Thumb.H - 1
+		}
+		m.dragBar = scrollbarDrag{
+			target:   bar.Target,
+			trackTop: bar.Track.Y,
+			trackH:   bar.Track.H,
+			thumbH:   bar.Thumb.H,
+			maxTop:   bar.MaxTop,
+			grab:     grab,
+		}
+		m.dragMode = mode
 		m.pressHitV = false
 		return
 	}
@@ -306,7 +343,21 @@ func (m *Model) handleLeftRelease(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	f := m.frameData()
 	switch prev {
 	case dragListThumb, dragPreviewThumb:
+		// Apply the final pointer position even if the release arrived
+		// without a preceding motion event, then end the drag cleanly.
+		target := m.dragBar.target
+		bar, ok := m.liveDragBar(f)
+		if ok {
+			m.dragThumbToBar(bar, msg.Y)
+		}
+		m.dragBar = scrollbarDrag{}
 		m.pressHitV = false
+		if ok {
+			m.hoverKind, m.hoverID = HitScrollbar, scrollbarHitID(target, "thumb")
+		} else {
+			m.hoverKind, m.hoverID = "", ""
+			m.updateHover(f, msg.X, msg.Y)
+		}
 		return m, nil
 	case dragClickOnly:
 		var cmd tea.Cmd
@@ -435,6 +486,9 @@ func (m *Model) finishClick(f *Frame, msg tea.MouseMsg) tea.Cmd {
 // Wheel ----------------------------------------------------------------------
 
 func (m *Model) handleWheel(f *Frame, x, y int, up bool) tea.Cmd {
+	if m.leftDown && (m.dragMode == dragListThumb || m.dragMode == dragPreviewThumb) {
+		return nil
+	}
 	if m.menu != nil {
 		if f.MenuOpen && f.MenuRect.Contains(x, y) {
 			m.scrollMenu(f, up)
@@ -529,17 +583,40 @@ func (m *Model) clickScrollbarTrack(bar Scrollbar, y int) {
 	m.applyScrollFraction(bar.Target, scrollFraction(bar, y), bar.MaxTop)
 }
 
-// dragThumbTo moves the thumb being dragged to pointer y and applies the
-// proportional scroll. It reports whether anything changed.
-func (m *Model) dragThumbTo(y int) bool {
-	d := m.dragBar
-	span := d.trackH - d.thumbH
+// liveDragBar returns the current frame's scrollbar for the active drag. Using
+// the live geometry keeps the mapping correct when the list or preview grows
+// or shrinks mid-drag.
+func (m *Model) liveDragBar(f *Frame) (Scrollbar, bool) {
+	if f == nil {
+		return Scrollbar{}, false
+	}
+	var bar Scrollbar
+	switch m.dragBar.target {
+	case ScrollList:
+		bar = f.ListBar
+	case ScrollPreview:
+		bar = f.PreviewBar
+	default:
+		return Scrollbar{}, false
+	}
+	if !bar.Visible || bar.Track.H <= 0 || bar.Track.Empty() {
+		return Scrollbar{}, false
+	}
+	return bar, true
+}
+
+// dragThumbToBar moves the dragged thumb to pointer y using the live bar
+// geometry and applies the proportional scroll. It reports whether the scroll
+// position changed.
+func (m *Model) dragThumbToBar(bar Scrollbar, y int) bool {
+	span := bar.Track.H - bar.Thumb.H
 	frac := 0.0
 	if span > 0 {
-		off := clampInt(y-d.grab-d.trackTop, 0, span)
+		grab := clampInt(m.dragBar.grab, 0, maxInt(0, bar.Thumb.H-1))
+		off := clampInt(y-grab-bar.Track.Y, 0, span)
 		frac = float64(off) / float64(span)
 	}
-	return m.applyScrollFraction(d.target, frac, d.maxTop)
+	return m.applyScrollFraction(bar.Target, frac, bar.MaxTop)
 }
 
 func (m *Model) applyScrollFraction(target ScrollTarget, frac float64, maxTop int) bool {
