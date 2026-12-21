@@ -17,7 +17,7 @@ import (
 )
 
 // Version is the wsl-hub release shown by --version.
-const Version = "0.1.0"
+const Version = "0.1.1"
 
 const usageText = `wsl-hub (wh) — WSL 终端工作台：启动程序、跳转目录、浏览文件并联动 Windows 资源管理器
 
