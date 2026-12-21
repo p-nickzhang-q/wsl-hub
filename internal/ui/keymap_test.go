@@ -367,6 +367,14 @@ func TestCtrlShortcutsByView(t *testing.T) {
 			t.Fatalf("Ctrl+B did not write dirs.conf: %v", err)
 		}
 		mustContain(t, string(data), "kura|"+h.dir)
+		// Ctrl+B on a directory row bookmarks that directory.
+		h.selectFile("internal")
+		h.special(tea.KeyCtrlB)
+		data, err = os.ReadFile(h.paths.DirSelectorConf)
+		if err != nil {
+			t.Fatalf("Ctrl+B on a dir row did not write dirs.conf: %v", err)
+		}
+		mustContain(t, string(data), "internal|"+filepath.Join(h.dir, "internal"))
 		// F2 toggles hidden files; Ctrl+R reloads the directory.
 		if h.m.showHidden {
 			t.Fatal("hidden files should start off")

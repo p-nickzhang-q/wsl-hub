@@ -219,6 +219,8 @@ func (m *Model) runMenuAction(act string) tea.Cmd {
 		return m.defaultAction()
 	case "bookmark":
 		return m.bookmarkCurrent()
+	case "bookmark-dir":
+		return m.bookmarkTarget()
 	case "delete":
 		return m.requestDeleteBookmark()
 	case "copy-path":
@@ -305,33 +307,49 @@ func (m *Model) itemContextMenu(ax, ay int) *menuState {
 			if m.showHidden {
 				hiddenLabel = "隐藏隐藏文件"
 			}
-			return newMenu("文件 · "+e.DisplayName(), ax, ay, []menuEntry{
+			entries := []menuEntry{
 				{label: "打开/进入", hint: "Enter", act: "enter"},
 				{label: "资源管理器打开", hint: "Ctrl+Enter", act: "reveal"},
 				{label: "Windows 默认程序打开", hint: "Ctrl+W", act: "open-win", disabled: e.IsDir || e.IsParent},
 				sepEntry(),
 				{label: "复制 WSL 路径", hint: "Ctrl+Shift+Y", act: "copy-wsl"},
 				{label: "复制 Windows 路径", hint: "Ctrl+Y", act: "copy-win"},
-				{label: "收藏当前目录", hint: "Ctrl+B", act: "bookmark"},
-				{label: hiddenLabel, hint: "F2", act: "hidden"},
+			}
+			// 收藏只对目录行有意义：收藏的就是右击的那个目录，而不是
+			// 当前目录。当前目录的收藏在空白处 / 页签 / 顶栏的全局菜单里。
+			if e.IsDir && !e.IsParent {
+				entries = append(entries, menuEntry{label: "收藏此目录", hint: "Ctrl+B", act: "bookmark-dir"})
+			}
+			entries = append(entries,
+				menuEntry{label: hiddenLabel, hint: "F2", act: "hidden"},
 				sepEntry(),
-				{label: "刷新", hint: "Ctrl+R", act: "refresh"},
-			})
+				menuEntry{label: "刷新", hint: "Ctrl+R", act: "refresh"},
+			)
+			return newMenu("文件 · "+e.DisplayName(), ax, ay, entries)
 		}
 	}
 	return m.globalContextMenu(ax, ay)
 }
 
 func (m *Model) globalContextMenu(ax, ay int) *menuState {
-	return newMenu("WSL Hub", ax, ay, []menuEntry{
+	entries := []menuEntry{
 		{label: "启动台", act: "view:apps", disabled: m.view == ViewApps},
 		{label: "目录", act: "view:places", disabled: m.view == ViewPlaces},
 		{label: "文件", act: "view:files", disabled: m.view == ViewFiles},
 		sepEntry(),
-		{label: "帮助", hint: "F1", act: "help"},
-		{label: "刷新", hint: "Ctrl+R", act: "refresh"},
-		{label: "退出", hint: "Ctrl+C", act: "quit"},
-	})
+	}
+	if m.view == ViewFiles {
+		entries = append(entries,
+			menuEntry{label: "收藏当前目录", hint: "Ctrl+B", act: "bookmark"},
+			sepEntry(),
+		)
+	}
+	entries = append(entries,
+		menuEntry{label: "帮助", hint: "F1", act: "help"},
+		menuEntry{label: "刷新", hint: "Ctrl+R", act: "refresh"},
+		menuEntry{label: "退出", hint: "Ctrl+C", act: "quit"},
+	)
+	return newMenu("WSL Hub", ax, ay, entries)
 }
 
 // renderMenuOverlay draws the open context menu over the already-painted

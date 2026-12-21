@@ -402,16 +402,8 @@ func (m *Model) editExtra() tea.Cmd {
 
 // Bookmarks ------------------------------------------------------------------
 
-func (m *Model) bookmarkCurrent() tea.Cmd {
-	if m.view == ViewApps {
-		return m.setToast("启动台不支持收藏目录", ToastInfo)
-	}
-	path := m.dir
-	if m.view == ViewPlaces {
-		if p, ok := m.selectedPlace(); ok {
-			path = p.Path
-		}
-	}
+// bookmarkPath appends path to dirs.conf and reports the result.
+func (m *Model) bookmarkPath(path string) tea.Cmd {
 	path = filepath.Clean(path)
 	added, err := config.AppendBookmarkFile(m.opts.Paths.DirSelectorConf, m.opts.Paths.Home, "", path)
 	if err != nil {
@@ -425,6 +417,34 @@ func (m *Model) bookmarkCurrent() tea.Cmd {
 		return m.setToast("已收藏 "+name, ToastOK)
 	}
 	return m.setToast("已在书签中："+name, ToastInfo)
+}
+
+// bookmarkCurrent bookmarks the current directory. In Places it bookmarks the
+// selected place instead.
+func (m *Model) bookmarkCurrent() tea.Cmd {
+	if m.view == ViewApps {
+		return m.setToast("启动台不支持收藏目录", ToastInfo)
+	}
+	path := m.dir
+	if m.view == ViewPlaces {
+		if p, ok := m.selectedPlace(); ok {
+			path = p.Path
+		}
+	}
+	return m.bookmarkPath(path)
+}
+
+// bookmarkTarget bookmarks what the user is pointing at: the selected directory
+// row in Files view, the selected place in Places view, and otherwise the
+// current directory. Ctrl+B, the footer hint and the context menu all share it
+// so "收藏" never silently targets a different directory than the one clicked.
+func (m *Model) bookmarkTarget() tea.Cmd {
+	if m.view == ViewFiles {
+		if e, ok := m.selectedEntry(); ok && e.IsDir && !e.IsParent {
+			return m.bookmarkPath(e.Path)
+		}
+	}
+	return m.bookmarkCurrent()
 }
 
 func (m *Model) requestDeleteBookmark() tea.Cmd {
@@ -484,7 +504,9 @@ func (m *Model) runHint(act string) tea.Cmd {
 	case "esc":
 		return m.handleEsc()
 	case "bookmark":
-		return m.bookmarkCurrent()
+		return m.bookmarkTarget()
+	case "bookmark-dir":
+		return m.bookmarkTarget()
 	case "delete":
 		return m.requestDeleteBookmark()
 	case "openwin":

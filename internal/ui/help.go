@@ -61,7 +61,7 @@ var helpSections = []helpSection{
 			{"Backspace", "上级目录"},
 			{"Ctrl+W", "Windows 默认程序打开"},
 			{"Ctrl+Y / Ctrl+Shift+Y", "复制 Win / WSL 路径"},
-			{"Ctrl+B", "收藏当前目录"},
+			{"Ctrl+B", "收藏选中目录，否则收藏当前目录"},
 			{"F2", "切换隐藏文件"},
 			{"Ctrl+R", "刷新目录"},
 			{"Ctrl+Enter", "资源管理器 /select"},

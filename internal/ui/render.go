@@ -485,6 +485,7 @@ func footerHints(m *Model) []hintPair {
 			{"F1", "帮助", "help"},
 			{"Ctrl+Shift+Y", "复制 WSL", "copywsl"},
 			{"Backspace", "上级", "back"},
+			{"Ctrl+B", "收藏", "bookmark"},
 			{"F2", "隐藏", "hidden"},
 			{"Esc", "清空/退出", "esc"},
 		}

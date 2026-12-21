@@ -1278,7 +1278,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyCtrlB:
 		if m.view == ViewPlaces || m.view == ViewFiles {
-			return m, m.bookmarkCurrent()
+			return m, m.bookmarkTarget()
 		}
 		return m, nil
 	case tea.KeyCtrlD:

@@ -34,7 +34,7 @@ const usageText = `wsl-hub (wh) — WSL 终端工作台：启动程序、跳转�
           Ctrl+L / Ctrl+W 只看 Linux / Windows；Ctrl+G / Ctrl+U 只看 GUI / CLI
   目录:   Ctrl+B 收藏；Ctrl+D 删除书签（y/n 确认）；Ctrl+R 刷新
   文件:   Ctrl+W Windows 默认程序打开；Ctrl+Y 复制 Windows 路径；
-          Ctrl+Shift+Y 复制 WSL 路径（不支持时用预览区按钮）；Ctrl+B 收藏；
+          Ctrl+Shift+Y 复制 WSL 路径（不支持时用预览区按钮）；Ctrl+B 收藏选中目录（否则当前目录）；
           F2 切换隐藏文件；Ctrl+R 刷新；Backspace 上级目录（筛选为空时）
   Ctrl+R               刷新当前视图
   鼠标: 左键单击选中/触发；双击默认动作；左键拖拽选中文本并复制；右键打开

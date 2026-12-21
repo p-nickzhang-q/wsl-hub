@@ -31,7 +31,7 @@
 ### 3 · 文件（Files）
 - 路径面包屑 + Windows 路径提示（`/mnt/c`、`/mnt/d` 显示 `WIN` 徽标）。
 - 列表：目录优先、大小/修改时间；`F2` 切换隐藏文件；右侧预览文本前 N 行（后续可接 chafa 图片、PDF 文本）。
-- 动作：`Enter` 进入/打开；`Backspace`（筛选为空时）上级目录；`Ctrl+Enter` 在 Windows 资源管理器中打开当前目录（文件用 `explorer.exe /select,"<win path>"` 定位）；`Ctrl+W` 用 Windows 默认程序打开；`Ctrl+Y` / `Ctrl+Shift+Y` 复制 Windows / WSL 路径（`clip.exe`）；`Ctrl+B` 收藏当前目录；`Ctrl+R` 刷新。
+- 动作：`Enter` 进入/打开；`Backspace`（筛选为空时）上级目录；`Ctrl+Enter` 在 Windows 资源管理器中打开当前目录（文件用 `explorer.exe /select,"<win path>"` 定位）；`Ctrl+W` 用 Windows 默认程序打开；`Ctrl+Y` / `Ctrl+Shift+Y` 复制 Windows / WSL 路径（`clip.exe`）；`Ctrl+B` 收藏光标所在目录（在文件/上级行时收藏当前目录）；`Ctrl+R` 刷新。
 - 预览区按钮：`资源管理器`、`Windows 打开`、`复制 Win 路径`、`复制 WSL 路径` 全部可点击，等价于快捷键。
 - MVP 只读浏览；新建 / 重命名 / 删除 / 多选放在 v0.2（带确认）。
 
@@ -51,7 +51,7 @@
 - `Ctrl+Y` / `Ctrl+Shift+Y`：复制 Windows / WSL 路径（多数终端把 `Ctrl+Shift+Y` 折叠为 `Ctrl+Y`，此时 WSL 路径用文件预览区「复制 WSL 路径」按钮）。
 - `F1` 帮助（或点击 `? 帮助` 页签）；`F2` 文件视图切换隐藏文件。
 - `Ctrl+R` 刷新当前视图；`Ctrl+E` 启动台编辑额外参数；`Ctrl+X` 启动台显示/隐藏 PATH `.exe`。
-- `Ctrl+B` 目录 / 文件视图收藏；`Ctrl+D` 目录视图删除选中书签；`Ctrl+W` 文件视图 Windows 默认程序打开。
+- `Ctrl+B` 目录 / 文件视图收藏（文件视图优先收藏光标所在目录，否则收藏当前目录）；`Ctrl+D` 目录视图删除选中书签；`Ctrl+W` 文件视图 Windows 默认程序打开。
 - 旧的 `j/k/g/G/h/l`、`1/2/3`、`?`、`q`、`e`、`r`、`b`、`d`、`w`、`y/Y`、`.` 等单字母/数字快捷键已全部移除。
 
 ## 4. WSL 特化

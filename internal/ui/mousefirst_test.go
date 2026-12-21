@@ -282,9 +282,16 @@ func TestRightClickMenusPerRegion(t *testing.T) {
 			}
 		}
 		h.rightClick(fileRow.Rect.X+3, fileRow.Rect.Y)
-		for _, act := range []string{"enter", "reveal", "open-win", "copy-wsl", "copy-win", "bookmark", "hidden", "refresh"} {
+		for _, act := range []string{"enter", "reveal", "open-win", "copy-wsl", "copy-win", "hidden", "refresh"} {
 			if _, e := menuEntryByAct(h.m.menu, act); e == nil {
 				t.Errorf("files menu missing %q", act)
+			}
+		}
+		// 文件行的菜单不应出现任何收藏项：文件不能收藏，收藏当前目录
+		// 也不应该藏在某个文件的右键菜单里。
+		for _, act := range []string{"bookmark", "bookmark-dir"} {
+			if _, e := menuEntryByAct(h.m.menu, act); e != nil {
+				t.Errorf("文件行菜单不应包含 %q", act)
 			}
 		}
 		if _, e := menuEntryByAct(h.m.menu, "open-win"); e == nil || e.disabled {
@@ -294,6 +301,21 @@ func TestRightClickMenusPerRegion(t *testing.T) {
 		h.rightClick(dirRow.Rect.X+3, dirRow.Rect.Y)
 		if _, e := menuEntryByAct(h.m.menu, "open-win"); e == nil || !e.disabled {
 			t.Error("open-win should be disabled on a directory")
+		}
+		if _, e := menuEntryByAct(h.m.menu, "bookmark-dir"); e == nil || e.disabled {
+			t.Error("收藏此目录 should be enabled on a directory row")
+		}
+		if _, e := menuEntryByAct(h.m.menu, "bookmark"); e != nil {
+			t.Error("目录行菜单应提供 收藏此目录 而不是 收藏当前目录")
+		}
+		h.rightClick(1, 1)
+		// 空白处 / 顶栏的全局菜单在文件视图下提供 收藏当前目录。
+		h.rightClick(1, 1)
+		if h.m.menu == nil || !strings.HasPrefix(h.m.menu.title, "WSL Hub") {
+			t.Fatalf("blank right-click should open global menu, got %+v", h.m.menu)
+		}
+		if _, e := menuEntryByAct(h.m.menu, "bookmark"); e == nil || e.disabled {
+			t.Error("global files menu missing 收藏当前目录")
 		}
 	})
 	t.Run("global from tab, header and blank", func(t *testing.T) {
@@ -540,19 +562,36 @@ func TestMenuKeyboardAndMouseSelection(t *testing.T) {
 		if !h.m.help || h.m.menu != nil {
 			t.Errorf("menu help: help=%v menu=%v", h.m.help, h.m.menu != nil)
 		}
-		// Files menu: bookmark action writes dirs.conf.
+		// Files menu: 收藏此目录 on a directory row writes that directory's path.
 		h2 := newHarness(t)
 		h2.goView(ViewFiles)
 		h2.selectFile("main.go")
 		f = BuildFrame(h2.m)
-		row := f.HitsOfKind(HitRow)[1]
-		h2.rightClick(row.Rect.X+2, row.Rect.Y)
+		var dirRow Hit
+		for _, r := range f.HitsOfKind(HitRow) {
+			if h2.m.visibleFiles()[r.Index].Name == "internal" {
+				dirRow = r
+			}
+		}
+		h2.rightClick(dirRow.Rect.X+2, dirRow.Rect.Y)
 		f = BuildFrame(h2.m)
-		hit = hitsByID(f, HitMenuItem)["menu:bookmark"]
+		hit = hitsByID(f, HitMenuItem)["menu:bookmark-dir"]
 		h2.click(hit.Rect.X+2, hit.Rect.Y)
 		data, err := os.ReadFile(h2.paths.DirSelectorConf)
-		if err != nil || !strings.Contains(string(data), "kura|"+h2.dir) {
-			t.Errorf("menu bookmark did not write dirs.conf: %q err=%v", string(data), err)
+		if err != nil || !strings.Contains(string(data), "internal|"+filepath.Join(h2.dir, "internal")) {
+			t.Errorf("menu 收藏此目录 did not write the clicked dir: %q err=%v", string(data), err)
+		}
+		// Global menu (blank area): 收藏当前目录 writes the current directory.
+		h3 := newHarness(t)
+		h3.goView(ViewFiles)
+		h3.selectFile("internal")
+		h3.rightClick(1, 1)
+		f = BuildFrame(h3.m)
+		hit = hitsByID(f, HitMenuItem)["menu:bookmark"]
+		h3.click(hit.Rect.X+2, hit.Rect.Y)
+		data, err = os.ReadFile(h3.paths.DirSelectorConf)
+		if err != nil || !strings.Contains(string(data), "kura|"+h3.dir) {
+			t.Errorf("global 收藏当前目录 wrote %q err=%v, want current dir %s", string(data), err, h3.dir)
 		}
 	})
 }

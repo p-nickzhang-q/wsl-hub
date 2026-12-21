@@ -120,7 +120,7 @@ wh --dir /mnt/d/Android/Projects
 | `Ctrl+Enter` | 目录：资源管理器打开当前目录；文件：`explorer.exe /select,"<winpath>"` |
 | `Ctrl+Y` | 复制 Windows 路径（`clip.exe`，回退 `wl-copy`/`xclip`/`xsel`） |
 | `Ctrl+Shift+Y` | 复制 WSL 路径（终端不支持独立序列时见下方说明；预览区「复制 WSL 路径」按钮始终可用） |
-| `Ctrl+B` | 收藏当前目录 |
+| `Ctrl+B` | 收藏选中的目录（光标在文件 / 上级行时收藏当前目录） |
 | `F2` | 显示 / 隐藏隐藏文件 |
 | `Ctrl+R` | 刷新目录与预览 |
 
@@ -163,8 +163,8 @@ wh --dir /mnt/d/Android/Projects
 
 - **启动台行**：启动 (`Enter`)、打开位置 (`Ctrl+Enter`)、编辑额外参数 (`Ctrl+E`)、复制命令、复制名称、显示/隐藏 Windows PATH exe (`Ctrl+X`)、刷新 (`Ctrl+R`)
 - **目录行**：进入 (`Enter`)、资源管理器打开 (`Ctrl+Enter`)、收藏 (`Ctrl+B`)、删除书签 (`Ctrl+D`，非书签行灰显不可点)、复制路径 (`Ctrl+Shift+Y`)、刷新 (`Ctrl+R`)
-- **文件行**：打开/进入 (`Enter`)、资源管理器打开 (`Ctrl+Enter`)、Windows 默认程序打开 (`Ctrl+W`，目录/上级灰显)、复制 WSL 路径 (`Ctrl+Shift+Y`)、复制 Windows 路径 (`Ctrl+Y`)、收藏当前目录 (`Ctrl+B`)、显示/隐藏隐藏文件 (`F2`)、刷新 (`Ctrl+R`)
-- **页签 / 顶栏 / 空白 / 底栏**：启动台 / 目录 / 文件（当前视图灰显）、帮助 (`F1`)、刷新 (`Ctrl+R`)、退出 (`Ctrl+C`)
+- **文件行**：打开/进入 (`Enter`)、资源管理器打开 (`Ctrl+Enter`)、Windows 默认程序打开 (`Ctrl+W`，目录/上级灰显)、复制 WSL 路径 (`Ctrl+Shift+Y`)、复制 Windows 路径 (`Ctrl+Y`)、收藏此目录 (`Ctrl+B`，仅目录行，收藏右击的那个目录)、显示/隐藏隐藏文件 (`F2`)、刷新 (`Ctrl+R`)
+- **页签 / 顶栏 / 空白 / 底栏**：启动台 / 目录 / 文件（当前视图灰显）、帮助 (`F1`)、刷新 (`Ctrl+R`)、退出 (`Ctrl+C`)；文件视图下额外有收藏当前目录 (`Ctrl+B`)
 
 模态归属：删除确认框、帮助层、右键菜单打开时，只有它们自己的控件可点（底层按钮/页签/列表/提示不会误触发）；确认框仍保留 `y` / `n` / `Enter` / `Esc`。
 
