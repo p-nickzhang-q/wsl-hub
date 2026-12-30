@@ -226,6 +226,8 @@ type Model struct {
 	previewGen        int
 	previewPendingGen int
 	previewCache      map[string]previewEntry
+	// imageArt memoises fitted image-preview layouts (image, box).
+	imageArt *imageArtCache
 
 	cursor [3]int
 	scroll [3]int
@@ -276,6 +278,7 @@ func NewModel(opts Options) *Model {
 		mouseEnabled: !opts.NoMouse,
 		pathWinCache: map[string]string{},
 		previewCache: map[string]previewEntry{},
+		imageArt:     newImageArtCache(8),
 	}
 	if m.view < ViewApps || m.view > ViewFiles {
 		m.view = ViewApps
@@ -745,6 +748,7 @@ func (m *Model) refreshPreview() {
 // selection as unloaded (used by refresh / directory navigation).
 func (m *Model) invalidatePreview() {
 	if len(m.previewCache) > 0 {
+		m.imageArt.drop(m.preview.Image)
 		m.previewCache = map[string]previewEntry{}
 	}
 	m.preview = files.Preview{}
@@ -1035,6 +1039,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.gen == m.previewGen && msg.key == m.selectionKey() && m.view != ViewApps {
 			e := previewEntry{preview: msg.preview, winPath: msg.winPath}
 			if len(m.previewCache) >= previewCacheLimit {
+				m.imageArt.drop(m.preview.Image)
 				m.previewCache = map[string]previewEntry{}
 			}
 			m.previewCache[msg.key] = e

@@ -632,9 +632,15 @@ func mainRows(cv *canvas, m *Model, g geometry, f *Frame, now time.Time) {
 		if !showHint {
 			hintRow = -1
 		}
-		f.PreviewMax = len(pane.body) - bodyH
-		if f.PreviewMax < 0 {
+		f.PreviewMax = 0
+		if pane.image != nil {
+			// Block art fits the body box exactly; it never scrolls.
 			f.PreviewMax = 0
+		} else {
+			f.PreviewMax = len(pane.body) - bodyH
+			if f.PreviewMax < 0 {
+				f.PreviewMax = 0
+			}
 		}
 		f.PreviewAt = clampInt(m.previewScroll, 0, f.PreviewMax)
 		m.previewScroll = f.PreviewAt
@@ -644,6 +650,13 @@ func mainRows(cv *canvas, m *Model, g geometry, f *Frame, now time.Time) {
 
 	bgStyle := st(Colors.Text, Colors.Bg)
 	surfaceStyle := st(Colors.Text, Colors.Surface)
+	// imageLayout caches the fitted block art of the current image so
+	// redraws with the same selection and size skip resampling.
+	var imageLayout *imageLayout
+	if pane.image != nil && bodyH > 0 {
+		imageLayout = fitImageLayout(pane.image, g.PreviewW, bodyH, m.imageArt)
+	}
+
 	lg := g
 	lg.ListW = listContentW
 	for i := 0; i < mainH; i++ {
@@ -665,7 +678,7 @@ func mainRows(cv *canvas, m *Model, g geometry, f *Frame, now time.Time) {
 			rb.add(pane.title, stBold(Colors.Text, Colors.Surface))
 			for _, b := range pane.badges {
 				rb.add(" ", surfaceStyle)
-				rb.add(b, badgeStyleOn(b, Colors.Surface))
+				rb.add(b, badgeStyle(b, Colors.Surface))
 			}
 		case i >= 1 && i <= len(pane.kv):
 			kv := pane.kv[i-1]
@@ -676,6 +689,10 @@ func mainRows(cv *canvas, m *Model, g geometry, f *Frame, now time.Time) {
 		case bodyH > 0 && i >= bodyStart && i < bodyStart+bodyH:
 			if previewOverflow {
 				rb.limit = g.PreviewX + g.PreviewW - 1
+			}
+			if pane.image != nil && imageLayout != nil {
+				paintImageRow(cv, rb, imageLayout, i-bodyStart)
+				break
 			}
 			idx := f.PreviewAt + (i - bodyStart)
 			if idx >= 0 && idx < len(pane.body) {
@@ -877,7 +894,7 @@ func (m *Model) renderListLine(lb *lineBuilder, ln listLine, screenRow int, g ge
 		lb.add(truncatePlain(a.Name, nameBudget), style)
 		for _, b := range a.Badges() {
 			lb.add(" ", st(Colors.Text, rowBg))
-			lb.add(b, badgeStyleOn(b, rowBg))
+			lb.add(b, badgeStyle(b, rowBg))
 		}
 		if srcBudget > 0 {
 			src := a.Source
@@ -1026,12 +1043,22 @@ func badgeStyleOn(label string, bg lipgloss.Color) paint {
 		return stBold(Colors.Amber, bg)
 	case "二进制":
 		return st(Colors.Red, bg)
+	case "图片":
+		return stBold(Colors.Teal, bg)
 	case "隐藏":
 		return st(Colors.Dim, bg)
 	case "链接":
 		return st(Colors.Cyan, bg)
 	}
 	return st(Colors.Muted, bg)
+}
+
+// badgeStyle is badgeStyleOn plus the dynamic 动图 N 帧 badge.
+func badgeStyle(label string, bg lipgloss.Color) paint {
+	if strings.HasPrefix(label, "动图") {
+		return stBold(Colors.Amber, bg)
+	}
+	return badgeStyleOn(label, bg)
 }
 
 // Button packing -------------------------------------------------------------
@@ -1125,10 +1152,13 @@ type buttonSpec struct {
 }
 
 type previewPane struct {
-	title   string
-	badges  []string
-	kv      []kvPair
-	body    []pLine
+	title  string
+	badges []string
+	kv     []kvPair
+	body   []pLine
+	// image is set when the body is block art instead of text lines; body
+	// is then empty and the canvas paints the layout directly.
+	image   *files.Image
 	hint    string
 	buttons []buttonSpec
 }
@@ -1328,7 +1358,9 @@ func (m *Model) filesPreview(g geometry, now time.Time) previewPane {
 		if e.Hidden {
 			p.badges = append(p.badges, "隐藏")
 		}
-		if loaded && pv.Kind == files.PreviewBinary {
+		if loaded && pv.Kind == files.PreviewImage {
+			p.badges = append(p.badges, "图片")
+		} else if loaded && pv.Kind == files.PreviewBinary {
 			p.badges = append(p.badges, "二进制")
 		} else if b := extBadge(e.Name); b != "" {
 			p.badges = append(p.badges, b)
@@ -1374,9 +1406,19 @@ func (m *Model) filesPreview(g geometry, now time.Time) previewPane {
 				size = fmt.Sprintf("%s · %d%s 行", size, lines, suffix)
 			}
 			p.kv = append(p.kv, kvPair{"大小", size})
+			if pv.Kind == files.PreviewImage && pv.Image.Animated > 1 {
+				p.badges = append(p.badges, fmt.Sprintf("动图 %d 帧", pv.Image.Animated))
+			}
 			p.kv = append(p.kv, kvPair{"修改", format.Stamp(pv.ModTime) + " · " + format.Ago(pv.ModTime, now)})
 			p.kv = append(p.kv, kvPair{"权限", pv.Mode})
 			switch pv.Kind {
+			case files.PreviewImage:
+				p.image = pv.Image
+				if pv.Image.Animated > 1 {
+					p.hint = fmt.Sprintf("GIF 动画（%d 帧）· 仅显示第一帧", pv.Image.Animated)
+				} else {
+					p.hint = "图片预览 · Enter 用 Windows 默认程序打开"
+				}
 			case files.PreviewText:
 				for _, l := range pv.Lines {
 					p.body = append(p.body, pLine{l, pNormal})
@@ -1386,7 +1428,7 @@ func (m *Model) filesPreview(g geometry, now time.Time) previewPane {
 				}
 			case files.PreviewBinary:
 				p.body = append(p.body, pLine{pv.Message, pWarn})
-				p.body = append(p.body, pLine{"按 w 用 Windows 默认程序打开", pDim})
+				p.body = append(p.body, pLine{"Enter 用 Windows 默认程序打开", pDim})
 			case files.PreviewEmpty:
 				p.body = append(p.body, pLine{"（空文件）", pDim})
 			}
@@ -1394,7 +1436,7 @@ func (m *Model) filesPreview(g geometry, now time.Time) previewPane {
 	}
 	if e.IsParent || e.IsDir {
 		p.hint = "Ctrl+Enter 在 Windows 资源管理器打开"
-	} else {
+	} else if p.image == nil {
 		p.hint = "Ctrl+W Windows 打开 · Ctrl+Y 复制 Win · Ctrl+Shift+Y 复制 WSL"
 	}
 	p.buttons = []buttonSpec{

@@ -4,7 +4,7 @@
 
 - **启动台**：启动 Linux `.desktop` / 用户 bin / Windows 开始菜单 `.lnk`（已过滤安装器/帮助/更新器等噪音），Windows PATH `.exe` 默认隐藏、按 `Ctrl+X` 显示；带 frecency 排序、筛选、额外参数（兼容 `rs` 的 `config.conf`）。输入采用 fzf 风格：所有可打印字符直接进筛选框。
 - **目录**：书签（兼容 `ds` 的 `dirs.conf`）+ 最近访问（zoxide / 内置记录）+ Windows 盘符，退出后 shell 自动 `cd`。
-- **文件**：只读文件浏览 + 文本预览，随时把目录 / 文件交给 Windows 资源管理器、Windows 默认程序或剪贴板。
+- **文件**：只读文件浏览 + 文本预览（png/jpg/jpeg/gif/webp/bmp 选中时直接显示图片），随时把目录 / 文件交给 Windows 资源管理器、Windows 默认程序或剪贴板。
 
 鼠标和键盘都能完成全部动作；鼠标为 Herdr 风格：悬停高亮、右键上下文菜单、拖拽选择复制、可点/可拖滚动条、底部提示与帮助页签可点。设计与视觉规范见 [`docs/design.md`](docs/design.md) 与 [`docs/design-board.html`](docs/design-board.html)（v0.1.1）。
 
@@ -124,6 +124,8 @@ wh --dir /mnt/d/Android/Projects
 | `F2` | 显示 / 隐藏隐藏文件 |
 | `Ctrl+R` | 刷新目录与预览 |
 
+图片预览：文件视图选中 png / jpg / jpeg / gif / webp / bmp 时，右侧预览区直接以 ANSI 色块绘制图片（自适应缩放到预览区、居中、不放大；GIF/WebP 动图只显示第一帧并在提示里标帧数；透明像素落在预览区背景色上）。超过 32 MB 或超过 4800 万像素的图片不做图片预览，回退到二进制提示；图片预览不滚动、不占滚动条。其它文件仍走文本预览（前 40 行 / 64KB）。
+
 确认框（删除书签）保留 `y` / `n` / `Enter` / `Esc`；帮助层里 `Esc` / `F1` 关闭、`Tab`/`Shift+Tab` 关掉帮助并切视图、`Ctrl+C` 退出，其他字符忽略。
 
 ### 关于 `Ctrl+Enter`
@@ -218,7 +220,7 @@ wh --dir /mnt/d/Android/Projects
 
 - 文件视图**只读**：不支持新建、重命名、删除、复制、移动、多选（v0.2）。
 - 目录大小 / 递归统计不做；单目录最多列 2000 项、前 800 项带 size/mtime 元数据（`/mnt/c` 性能考虑）。
-- 预览只读前 40 行 / 64KB；NUL 字节判定二进制；无图片、PDF、压缩包预览。
+- 预览只读前 40 行 / 64KB；NUL 字节判定二进制；图片预览支持 png/jpg/jpeg/gif/webp/bmp（限 32MB / 4800 万像素，动图仅首帧），无 PDF、压缩包预览。
 - Windows 开始菜单不解析 UWP/Store 应用；不处理 `.url` / `.bat` 等非 `.lnk`/`.exe`。
 - Windows PATH `.exe` 默认隐藏（数量多且多为系统工具/别名）；需要时按 `Ctrl+X` 显示，用搜索定位。策展是关键词 + 目标存在性规则，可能误隐藏名字含 Help/Update 等词的冷门工具（可在 `internal/apps/curate.go` 调整关键词）。
 - 预览为异步去抖加载（80ms，按代数丢弃过期结果），快速移动时预览区短暂显示「载入预览…」；选中行高亮即时更新，不等待预览。
@@ -233,7 +235,7 @@ wh --dir /mnt/d/Android/Projects
 
 - 文件操作：新建 / 重命名 / 删除（确认框 + 回收站）、多选、批量重命名、复制/移动。
 - 全文搜索（ripgrep 集成到文件视图过滤）。
-- 预览扩展：图片（chafa）、PDF（pdftotext）、压缩包目录、Git 状态。
+- 预览扩展：PDF（pdftotext）、压缩包目录、Git 状态。
 - Windows Terminal 配置发现、UWP 应用、`.lnk` 参数预填。
 - 标签页 / 会话恢复；最近访问与 frecency 的时间衰减可配置；自定义快捷键与主题。
 - 更完善的 `Ctrl+Enter` 支持（Bubble Tea v2 / kitty 键盘协议）。
@@ -245,9 +247,9 @@ cmd/wh/main.go            入口：flag、config、Bubble Tea Program（AltScree
 internal/config           config.json、run-selector config.conf、dir-selector dirs.conf、路径展开 / shell 分词
 internal/apps             .desktop / bin / Windows 发现、Windows 列表策展（curate.go）、缓存、frecency、额外参数匹配
 internal/places           书签 / 最近（zoxide + visits）/ 盘符 → Places 列表
-internal/files            目录列表（不递归）、文本 / 二进制预览、目录摘要
+internal/files            目录列表（不递归）、文本 / 二进制 / 图片预览（png/jpg/gif/webp/bmp 解码）、目录摘要
 internal/win              wslpath、/mnt 映射、explorer、剪贴板、Windows 默认打开、.lnk / PATH .exe 扫描
-internal/ui               Bubble Tea Model：Update（键鼠）、异步预览调度/缓存、派生列表缓存、View（纯渲染）、layout/hit rects、主题、帮助
+internal/ui               Bubble Tea Model：Update（键鼠）、异步预览调度/缓存、派生列表缓存、View（纯渲染）、图片色块渲染（imageart.go）、layout/hit rects、主题、帮助
 internal/execx            Runner 接口 + 真实实现 + 测试用 Fake
 internal/proc             后台进程启动（setsid）、launch.log、退出码描述
 internal/cache            JSON 缓存读写（原子写）
@@ -264,4 +266,4 @@ shell/wh.sh               wh 函数 + wslh 别名（--cwd-file → cd）
 ## 开发说明
 
 - 测试不需要 WSL：`win.Client`、`execx.Runner`、`StartBackground`、`ExecProcess`、时钟都可注入；`internal/apps/integration_test.go` 的真实扫描由 `WH_INTEGRATION=1` 控制。
-- `go test ./...` 覆盖：`.desktop` 解析与字段码、`config.conf` / `dirs.conf` 解析与增删、Windows PATH → `/mnt` 转换、`wslpath` / `\wsl.localhost` 回退、剪贴板工具回退、预览二进制检测与截断、frecency 排序、缓存 TTL、键位 / 筛选 / 页签状态、鼠标命中矩形 / 双击时间窗 / 滚轮目标 / 右键上下文菜单 / 面包屑 / 预览按钮、`--cwd-file` 退出写入、鼠标悬停/右键菜单/拖选复制（CJK）/滚动条/底部提示点击/模态归属、fzf 输入（`idea` 筛出 IntelliJ 不触发编辑器、所有可打印字符进查询）、`Esc` 清空→退出优先级、`Ctrl+E/X/B/D/W/Y/Shift+Y` 快捷键、CLI 启动走 `ExecProcess` 且不退出 TUI、异步去抖预览 / 过期结果丢弃 / View 零 I/O、Windows 列表策展与 `X` 开关（默认隐藏 PATH exe）等。
+- `go test ./...` 覆盖：`.desktop` 解析与字段码、`config.conf` / `dirs.conf` 解析与增删、Windows PATH → `/mnt` 转换、`wslpath` / `\wsl.localhost` 回退、剪贴板工具回退、预览二进制检测与截断、图片预览（扩展名判定、png/gif 解码、字节/像素上限、透明像素、色块布局与端到端渲染）、frecency 排序、缓存 TTL、键位 / 筛选 / 页签状态、鼠标命中矩形 / 双击时间窗 / 滚轮目标 / 右键上下文菜单 / 面包屑 / 预览按钮、`--cwd-file` 退出写入、鼠标悬停/右键菜单/拖选复制（CJK）/滚动条/底部提示点击/模态归属、fzf 输入（`idea` 筛出 IntelliJ 不触发编辑器、所有可打印字符进查询）、`Esc` 清空→退出优先级、`Ctrl+E/X/B/D/W/Y/Shift+Y` 快捷键、CLI 启动走 `ExecProcess` 且不退出 TUI、异步去抖预览 / 过期结果丢弃 / View 零 I/O、Windows 列表策展与 `X` 开关（默认隐藏 PATH exe）等。
