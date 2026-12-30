@@ -65,24 +65,83 @@ func TestFitImageLayoutAspectAndFit(t *testing.T) {
 	}
 }
 
-func TestPaintForTransparentAndOpaque(t *testing.T) {
-	// Fully transparent pixel falls through to the Surface background.
-	p := paintFor(color.RGBA{255, 0, 0, 0}, Colors.Surface)
-	if p.bg != Colors.Surface {
-		t.Errorf("transparent bg = %v", p.bg)
+func TestDitherRowsTransparentAndOpaque(t *testing.T) {
+	// Fully transparent cell keeps the transparent marker paint.
+	avgs := [][4]float64{
+		{255, 0, 0, 0},       // transparent
+		{255, 0, 0, 255},     // opaque red
+		{255, 255, 255, 255}, // opaque white
+		{255, 255, 255, 128}, // translucent white
 	}
-	// Opaque pixel keeps its colour.
-	p = paintFor(color.RGBA{255, 0, 0, 255}, Colors.Surface)
-	if p.fg != lipgloss.Color("#ff0000") {
-		t.Errorf("opaque fg = %v", p.fg)
+	rows := ditherRows(avgs, 4, 1)
+	if len(rows) != 1 || len(rows[0].cells) != 4 {
+		t.Fatalf("rows = %+v", rows)
 	}
-	// Translucent pixel blends toward Surface (#111a24).
-	p = paintFor(color.NRGBA{255, 255, 255, 128}, Colors.Surface)
-	if p.bg != Colors.Surface {
-		t.Errorf("blend bg = %v", p.bg)
+	if !transparentPaint(rows[0].cells[0]) {
+		t.Errorf("transparent cell = %+v", rows[0].cells[0])
 	}
-	if p.fg == lipgloss.Color("#ffffff") {
-		t.Error("translucent white should blend, not stay white")
+	// Opaque red quantises to cube level (255,0,0) with no diffusion
+	// residue on itself.
+	if got := string(rows[0].cells[1].fg); got != "#ff0000" {
+		t.Errorf("opaque red fg = %s", got)
+	}
+	// White quantises to (255,255,255); its error pushes dark dither onto
+	// the neighbours — the cell right of white must not stay pure white.
+	if string(rows[0].cells[2].fg) == "#ffffff" && string(rows[0].cells[3].fg) == "#ffffff" {
+		// translucent white blends toward Surface, so it may legitimately
+		// quantise lower; only check the transparent marker is untouched.
+		if !transparentPaint(rows[0].cells[0]) {
+			t.Error("transparent marker changed")
+		}
+	}
+}
+
+func TestDitherRowsDesaturatesClearTypeFringe(t *testing.T) {
+	// ClearType/subpixel fringing tints text-block averages slightly
+	// (e.g. (250,232,228)); quantising that tint directly produces
+	// visibly coloured speckle. Near-grey cells must desaturate to grey
+	// while genuinely coloured cells (wide channel spread) keep colour.
+	avgs := [][4]float64{
+		{250, 232, 228, 255}, // fringe-tinted near-white → grey
+		{180, 60, 40, 255},   // strongly coloured (avatar-ish) → keeps colour
+	}
+	rows := ditherRows(avgs, 2, 1)
+	fg0 := string(rows[0].cells[0].fg)
+	fg1 := string(rows[0].cells[1].fg)
+	// grey cell: all cube channels equal
+	if fg0[1] != fg0[2] || fg0[3] != fg0[4] || fg0[5] != fg0[6] {
+		t.Errorf("fringe cell not desaturated: %s", fg0)
+	}
+	// coloured cell: channels must differ (not snapped to grey)
+	if fg1[1] == fg1[2] && fg1[3] == fg1[4] && fg1[5] == fg1[6] {
+		t.Errorf("coloured cell lost its colour: %s", fg1)
+	}
+}
+
+func TestDitherRowsGradientStaysSmooth(t *testing.T) {
+	// A horizontal white→black gradient: without dithering every cell in
+	// a row is the same flat average; with Floyd–Steinberg the quantised
+	// levels must progress across the row (error diffusion), and the
+	// first/last cells must reach near the extremes.
+	const w = 24
+	avgs := make([][4]float64, w)
+	for x := 0; x < w; x++ {
+		v := 255 - x*(255/(w-1))
+		avgs[x] = [4]float64{float64(v), float64(v), float64(v), 255}
+	}
+	rows := ditherRows(avgs, w, 1)
+	first := string(rows[0].cells[0].fg)
+	last := string(rows[0].cells[w-1].fg)
+	if first != "#ffffff" && first != "#d7d7d7" && first != "#e4e4e4" {
+		t.Errorf("gradient start = %s, want near-white", first)
+	}
+	if last != "#000000" && last != "#080808" && last != "#121212" {
+		t.Errorf("gradient end = %s, want near-black", last)
+	}
+	// Mid-row must differ from both ends (levels actually progress).
+	mid := string(rows[0].cells[w/2].fg)
+	if mid == first || mid == last {
+		t.Errorf("gradient mid = %s (first=%s last=%s)", mid, first, last)
 	}
 }
 

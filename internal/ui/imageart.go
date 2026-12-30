@@ -2,7 +2,6 @@ package ui
 
 import (
 	"image"
-	"image/color"
 	"strconv"
 	"strings"
 
@@ -81,14 +80,7 @@ func fitImageLayout(img *files.Image, w, h int, cache *imageArtCache) *imageLayo
 	if y < 0 {
 		y = 0
 	}
-	rows := make([]artRow, 0, fhHalf)
-	for hr := 0; hr < fhHalf; hr++ {
-		cells := make([]paint, fw)
-		for col := 0; col < fw; col++ {
-			cells[col] = paintFor(sampleImage(img.Img, b, iw, ih, col, fw, hr, fhHalf), Colors.Surface)
-		}
-		rows = append(rows, artRow{cells: cells})
-	}
+	rows := ditherRows(sampleGrid(img.Img, b, iw, ih, fw, fhHalf), fw, fhHalf)
 	lh := (fhHalf + 1) / 2
 	l := &imageLayout{x: x, y: y, w: fw, h: lh, rows: rows}
 	if cache != nil {
@@ -97,68 +89,173 @@ func fitImageLayout(img *files.Image, w, h int, cache *imageArtCache) *imageLayo
 	return l
 }
 
-// sampleImage maps one half-block cell to the average colour of its source
-// pixel block. Output half-row hr covers source pixel rows
-// [hr*ih/fhHalf, (hr+1)*ih/fhHalf); sampling steps are bounded so huge
-// downscale ratios stay cheap.
-func sampleImage(img image.Image, b image.Rectangle, iw, ih, col, fw, hr, fhHalf int) color.Color {
-	x0 := b.Min.X + col*iw/fw
-	x1 := b.Min.X + (col+1)*iw/fw
-	y0 := b.Min.Y + hr*ih/fhHalf
-	y1 := b.Min.Y + (hr+1)*ih/fhHalf
-	if x1 <= x0 {
-		x1 = x0 + 1
+// sampleGrid downsamples the image to a fw×fhHalf grid of average RGBA
+// values (0–255). Each cell samples its whole source block when the total
+// budget allows (a 52×19 grid fits dense sampling); the per-cell budget
+// scales down for huge inputs so the whole pass costs at most ~1.5M pixel
+// reads. Sparse sampling of thin high-contrast content (text on white)
+// picks up random coloured pixels and turns the preview into noise, so
+// density matters more than speed here.
+func sampleGrid(img image.Image, b image.Rectangle, iw, ih, fw, fhHalf int) [][4]float64 {
+	const totalBudget = 1_500_000
+	perCell := totalBudget / (fw * fhHalf)
+	if perCell < 1 {
+		perCell = 1
 	}
-	if y1 <= y0 {
-		y1 = y0 + 1
-	}
-	step := sampleStep(x1-x0, y1-y0)
-	r0, g0, b0, a0, n := 0, 0, 0, 0, 0
-	for y := y0; y < y1; y += step {
-		for x := x0; x < x1; x += step {
-			r, g, bl, a := img.At(x, y).RGBA()
-			r0 += int(r >> 8)
-			g0 += int(g >> 8)
-			b0 += int(bl >> 8)
-			a0 += int(a >> 8)
-			n++
+	avgs := make([][4]float64, fw*fhHalf)
+	for hr := 0; hr < fhHalf; hr++ {
+		y0 := b.Min.Y + hr*ih/fhHalf
+		y1 := b.Min.Y + (hr+1)*ih/fhHalf
+		if y1 <= y0 {
+			y1 = y0 + 1
+		}
+		for col := 0; col < fw; col++ {
+			x0 := b.Min.X + col*iw/fw
+			x1 := b.Min.X + (col+1)*iw/fw
+			if x1 <= x0 {
+				x1 = x0 + 1
+			}
+			step := stepForBudget(x1-x0, y1-y0, perCell)
+			var r0, g0, b0, a0, n float64
+			for y := y0; y < y1; y += step {
+				for x := x0; x < x1; x += step {
+					r, g, bl, a := img.At(x, y).RGBA()
+					r0 += float64(r >> 8)
+					g0 += float64(g >> 8)
+					b0 += float64(bl >> 8)
+					a0 += float64(a >> 8)
+					n++
+				}
+			}
+			if n > 0 {
+				avgs[hr*fw+col] = [4]float64{r0 / n, g0 / n, b0 / n, a0 / n}
+			}
 		}
 	}
-	if n == 0 {
-		return color.Black
-	}
-	return color.RGBA{uint8(r0 / n), uint8(g0 / n), uint8(b0 / n), uint8(a0 / n)}
+	return avgs
 }
 
-// sampleStep bounds the number of samples per output cell to ~20.
-func sampleStep(spanW, spanH int) int {
+// stepForBudget returns the smallest sampling step whose sample count per
+// cell stays within budget.
+func stepForBudget(spanW, spanH, budget int) int {
 	step := 1
-	for (spanW/step+1)*(spanH/step+1) > 20 {
+	for (spanW/step+1)*(spanH/step+1) > budget {
 		step++
 	}
 	return step
 }
 
-// paintFor resolves the cell paint of a sampled pixel: fully transparent
-// pixels fall through to the preview background (the transparent look is the
-// theme background, never a checkerboard), translucent pixels are blended
-// over it. The returned paint carries the pixel colour in fg and the
-// preview background in bg so paintImageRow can pair adjacent half-rows.
-func paintFor(c color.Color, bg lipgloss.Color) paint {
-	if c == nil {
-		return st(Colors.Text, bg)
+// cubeLevels are the xterm 6×6×6 colour-cube channel levels. Dithering
+// quantises to this cube: on 256-colour terminals the palette cube is
+// close to these levels, and on truecolor terminals the 216 cube colours
+// still carry the dithered structure that makes low-resolution previews
+// readable instead of a mosaic of flat averages.
+var cubeLevels = [6]int{0, 95, 135, 175, 215, 255}
+
+func quantLevel(v int) int {
+	switch {
+	case v < 48:
+		return 0
+	case v < 115:
+		return 95
+	case v < 155:
+		return 135
+	case v < 195:
+		return 175
+	case v < 235:
+		return 215
+	default:
+		return 255
 	}
-	r, g, b, a := c.RGBA()
-	if a == 0 {
-		return st(Colors.Text, bg)
+}
+
+// ditherRows turns the average-colour grid into cell paints with
+// Floyd–Steinberg error diffusion. Each cell's quantisation error is
+// spread to its right / below-left / below / below-right neighbours, so
+// gradients and edges survive the heavy downscale instead of collapsing
+// into unrelated flat blocks.
+//
+// Transparent cells (alpha 0) keep the transparent marker paint and take
+// part in neither diffusion; translucent cells are pre-blended over the
+// preview background and then dithered like opaque ones.
+func ditherRows(avgs [][4]float64, w, h int) []artRow {
+	sr, sg, sb := parseRGBHex(string(Colors.Surface))
+	// Error buffer: (h+1) rows × (w+1) columns covers right/below pushes.
+	err := make([][3]float64, (h+1)*(w+1))
+	rows := make([]artRow, 0, h)
+	for y := 0; y < h; y++ {
+		cells := make([]paint, w)
+		for x := 0; x < w; x++ {
+			a := avgs[y*w+x]
+			if a[3] <= 0 {
+				cells[x] = st(Colors.Text, Colors.Surface) // transparent marker
+				continue
+			}
+			af := a[3] / 255
+			r := a[0]*af + float64(sr)*(1-af)
+			g := a[1]*af + float64(sg)*(1-af)
+			bl := a[2]*af + float64(sb)*(1-af)
+			ei := err[y*(w+1)+x]
+			r += ei[0]
+			g += ei[1]
+			bl += ei[2]
+			r, g, bl = clamp255(r), clamp255(g), clamp255(bl)
+			// Near-grey cells (small channel spread) are pulled to grey
+			// before quantising: ClearType/subpixel fringing and JPEG
+			// tints otherwise quantise to visibly coloured cube entries
+			// and turn text areas into coloured speckle. Genuinely
+			// coloured content (avatars, icons) has a wider spread and
+			// keeps its colour.
+			mx, mn := r, r
+			if g > mx {
+				mx = g
+			}
+			if g < mn {
+				mn = g
+			}
+			if bl > mx {
+				mx = bl
+			}
+			if bl < mn {
+				mn = bl
+			}
+			if mx-mn < 56 {
+				grey := (r + g + bl) / 3
+				r, g, bl = grey, grey, grey
+			}
+			qr, qg, qb := quantLevel(int(r+0.5)), quantLevel(int(g+0.5)), quantLevel(int(bl+0.5))
+			cells[x] = st(lipgloss.Color(rgbHex(qr, qg, qb)), Colors.Surface)
+			e := [3]float64{r - float64(qr), g - float64(qg), bl - float64(qb)}
+			// Diffuse: right 7/16, below-left 3/16, below 5/16, below-right 1/16.
+			diffuse(err, w, y, x+1, e, 7)
+			diffuse(err, w, y+1, x-1, e, 3)
+			diffuse(err, w, y+1, x, e, 5)
+			diffuse(err, w, y+1, x+1, e, 1)
+		}
+		rows = append(rows, artRow{cells: cells})
 	}
-	if a < 65535 {
-		sr, sg, sb := parseRGBHex(string(bg))
-		af := float64(a) / 65535
-		blend := func(v, s int) int { return int(float64(v)*af + float64(s)*(1-af)) }
-		return st(lipgloss.Color(rgbHex(blend(int(r>>8), sr), blend(int(g>>8), sg), blend(int(b>>8), sb))), bg)
+	return rows
+}
+
+func diffuse(err [][3]float64, w, y, x int, e [3]float64, num int) {
+	if y >= len(err)/(w+1) || x < 0 || x > w {
+		return
 	}
-	return st(lipgloss.Color(rgbHex(int(r>>8), int(g>>8), int(b>>8))), bg)
+	f := float64(num) / 16
+	i := y*(w+1) + x
+	err[i][0] += e[0] * f
+	err[i][1] += e[1] * f
+	err[i][2] += e[2] * f
+}
+
+func clamp255(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 255 {
+		return 255
+	}
+	return v
 }
 
 // parseRGBHex reads a "#rrggbb" colour into 0-255 channels; unparseable
@@ -200,8 +297,7 @@ func rgbHex(r, g, b int) string {
 }
 
 // transparentPaint reports whether a sampled cell is fully transparent
-// (pixel colour equals the preview background, as paintFor emits for
-// a==0).
+// (the marker paint ditherRows emits for alpha-0 cells).
 func transparentPaint(p paint) bool {
 	return p.bg == Colors.Surface && p.fg == Colors.Text
 }
