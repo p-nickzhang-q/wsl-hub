@@ -39,6 +39,10 @@ type Options struct {
 	Editor      string
 	NoMouse     bool
 	MouseMotion string // "all" (default) or "cell"
+	// Sixel enables the full-screen sixel image viewer: Enter on an image
+	// in the Files view runs `wh --sixel-view <path>` instead of handing the
+	// file to the Windows default program. Needs a sixel-capable terminal.
+	Sixel       bool
 	CwdFile     string
 	InitialDir  string
 	InitialView View

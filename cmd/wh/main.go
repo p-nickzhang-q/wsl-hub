@@ -51,13 +51,18 @@ const usageText = `wsl-hub (wh) — WSL 终端工作台：启动程序、跳转�
   --mouse-motion <mode> 鼠标上报模式: all（默认，含悬停 + 拖拽）或 cell（仅拖拽，
                        更省带宽；也可写 ~/.config/wsl-hub/config.json
                        {"mouse_motion": "cell"}）
+  --sixel              开启全屏 sixel 图片查看器（文件视图选中图片按 Enter 像素级
+                       全屏查看，按任意键返回；需支持 sixel 的终端，如 Windows
+                       终端 1.22+；也可写 config.json {"image_preview": "sixel"}）
+  --sixel-view <path>  内部使用：直接以 sixel 全屏查看指定图片
   --dir <path>         启动时文件视图所在目录（默认当前目录）
   --view <apps|places|files>  启动时显示的视图（默认 apps）
   --version            显示版本
   --help               显示本帮助
 
 配置与缓存:
-  ~/.config/wsl-hub/config.json          {"mouse": false} 关闭鼠标；{"mouse_motion": "cell"} 仅拖拽上报
+  ~/.config/wsl-hub/config.json          {"mouse": false} 关闭鼠标；{"mouse_motion": "cell"} 仅拖拽上报；
+                                         {"image_preview": "sixel"} 开启全屏 sixel 图片查看
   ~/.config/run-selector/config.conf     程序额外参数（兼容 rs）
   ~/.config/dir-selector/dirs.conf       目录书签（兼容 ds）
   ~/.cache/wsl-hub/apps.json             程序缓存（24h）
@@ -78,9 +83,19 @@ func main() {
 	mouseMotion := fs.String("mouse-motion", "", "mouse reporting mode: all (default, hover + drag) or cell (drag only)")
 	dir := fs.String("dir", "", "initial directory for the Files view")
 	view := fs.String("view", "apps", "initial view: apps, places or files")
+	sixelView := fs.String("sixel-view", "", "internal: full-screen sixel viewer for this image path")
+	sixelFlag := fs.Bool("sixel", false, "enable the full-screen sixel image viewer")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	showHelp := fs.Bool("help", false, "print help and exit")
 	_ = fs.Parse(os.Args[1:])
+
+	if *sixelView != "" {
+		if err := runSixelViewer(*sixelView); err != nil {
+			fmt.Fprintf(os.Stderr, "wh: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if *showHelp {
 		fmt.Print(usageText)
@@ -120,6 +135,7 @@ func main() {
 		CwdFile:     *cwdFile,
 		NoMouse:     !mouse,
 		MouseMotion: motion,
+		Sixel:       *sixelFlag || runtimeCfg.SixelEnabled(),
 		InitialDir:  *dir,
 		InitialView: initialView,
 		Distro:      win.DistroLabel(),

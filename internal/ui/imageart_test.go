@@ -170,6 +170,48 @@ func TestPaintImageRowWritesBlocks(t *testing.T) {
 	}
 }
 
+func TestSixelViewerWiring(t *testing.T) {
+	h := newHarness(t)
+	imgPath := filepath.Join(h.dir, "pic.png")
+	if err := os.WriteFile(imgPath, testGradientPNG(40, 30), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.goView(ViewFiles)
+	h.special(tea.KeyCtrlR)
+	h.selectFile("pic.png")
+	h.settlePreview()
+	// Default: the hint points at the Windows default program and Enter
+	// hands the file to Windows (no viewer exec).
+	if out := h.view(); !strings.Contains(out, "Enter 用 Windows 默认程序打开") {
+		t.Errorf("default image hint missing:\n%s", out)
+	}
+	h.special(tea.KeyEnter)
+	if len(h.execCalls) != 0 {
+		t.Errorf("default Enter on an image must not exec the viewer: %+v", h.execCalls)
+	}
+	// With Sixel on: the hint offers the viewer and Enter runs it.
+	h.m.opts.Sixel = true
+	if out := h.view(); !strings.Contains(out, "全屏 sixel") {
+		t.Errorf("sixel image hint missing:\n%s", out)
+	}
+	h.special(tea.KeyEnter)
+	if len(h.execCalls) != 1 {
+		t.Fatalf("exec calls = %+v", h.execCalls)
+	}
+	exe, _ := os.Executable()
+	want := []string{exe, "--sixel-view", imgPath}
+	if strings.Join(h.execCalls[0].Args, "\x00") != strings.Join(want, "\x00") {
+		t.Errorf("viewer argv = %v, want %v", h.execCalls[0].Args, want)
+	}
+	// A directory must not trigger the viewer.
+	h.execCalls = nil
+	h.selectFile("internal")
+	h.special(tea.KeyEnter)
+	if len(h.execCalls) != 0 {
+		t.Errorf("directory Enter must not exec the viewer: %+v", h.execCalls)
+	}
+}
+
 func TestImagePreviewEndToEnd(t *testing.T) {
 	h := newHarness(t)
 	imgPath := filepath.Join(h.dir, "pic.png")

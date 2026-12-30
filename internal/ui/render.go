@@ -1419,6 +1419,8 @@ func (m *Model) filesPreview(g geometry, now time.Time) previewPane {
 				p.image = pv.Image
 				if pv.Image.Animated > 1 {
 					p.hint = fmt.Sprintf("GIF 动画（%d 帧）· 仅显示第一帧", pv.Image.Animated)
+				} else if m.opts.Sixel {
+					p.hint = "Enter 全屏 sixel 查看 · Ctrl+W Windows 打开"
 				} else {
 					p.hint = "图片预览 · Enter 用 Windows 默认程序打开"
 				}

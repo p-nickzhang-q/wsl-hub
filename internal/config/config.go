@@ -51,6 +51,11 @@ type RuntimeConfig struct {
 	// MouseMotion selects "all" (hover + drag, default) or "cell" (drag only;
 	// lighter on tmux/slow SSH links).
 	MouseMotion string `json:"mouse_motion,omitempty"`
+	// ImagePreview selects the Files-view image preview: "blocks" (default,
+	// ANSI block art in the preview pane) or "sixel" (Enter on an image
+	// opens the full-screen pixel-level sixel viewer; needs a sixel-capable
+	// terminal such as Windows Terminal 1.22+).
+	ImagePreview string `json:"image_preview,omitempty"`
 }
 
 // MouseEnabled reports whether mouse reporting should be on.
@@ -59,6 +64,11 @@ func (c RuntimeConfig) MouseEnabled() bool {
 		return true
 	}
 	return *c.Mouse
+}
+
+// SixelEnabled reports whether the full-screen sixel image viewer is on.
+func (c RuntimeConfig) SixelEnabled() bool {
+	return strings.EqualFold(c.ImagePreview, "sixel")
 }
 
 // LoadRuntimeConfig reads config.json. Missing or malformed files fall back to
