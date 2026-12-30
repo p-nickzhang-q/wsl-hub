@@ -65,7 +65,7 @@ func TestFitImageLayoutAspectAndFit(t *testing.T) {
 	}
 }
 
-func TestDitherRowsTransparentAndOpaque(t *testing.T) {
+func TestQuantizeRowsTransparentAndOpaque(t *testing.T) {
 	// Fully transparent cell keeps the transparent marker paint.
 	avgs := [][4]float64{
 		{255, 0, 0, 0},       // transparent
@@ -73,30 +73,29 @@ func TestDitherRowsTransparentAndOpaque(t *testing.T) {
 		{255, 255, 255, 255}, // opaque white
 		{255, 255, 255, 128}, // translucent white
 	}
-	rows := ditherRows(avgs, 4, 1)
+	rows := quantizeRows(avgs, 4, 1)
 	if len(rows) != 1 || len(rows[0].cells) != 4 {
 		t.Fatalf("rows = %+v", rows)
 	}
 	if !transparentPaint(rows[0].cells[0]) {
 		t.Errorf("transparent cell = %+v", rows[0].cells[0])
 	}
-	// Opaque red quantises to cube level (255,0,0) with no diffusion
-	// residue on itself.
+	// Opaque red keeps its colour (wide spread, not desaturated).
 	if got := string(rows[0].cells[1].fg); got != "#ff0000" {
 		t.Errorf("opaque red fg = %s", got)
 	}
-	// White quantises to (255,255,255); its error pushes dark dither onto
-	// the neighbours — the cell right of white must not stay pure white.
-	if string(rows[0].cells[2].fg) == "#ffffff" && string(rows[0].cells[3].fg) == "#ffffff" {
-		// translucent white blends toward Surface, so it may legitimately
-		// quantise lower; only check the transparent marker is untouched.
-		if !transparentPaint(rows[0].cells[0]) {
-			t.Error("transparent marker changed")
-		}
+	// Opaque white quantises to pure white.
+	if got := string(rows[0].cells[2].fg); got != "#ffffff" {
+		t.Errorf("opaque white fg = %s", got)
+	}
+	// Translucent white blends toward Surface and quantises lower than
+	// pure white (it must not stay #ffffff).
+	if got := string(rows[0].cells[3].fg); got == "#ffffff" {
+		t.Errorf("translucent white should blend down, got %s", got)
 	}
 }
 
-func TestDitherRowsDesaturatesClearTypeFringe(t *testing.T) {
+func TestQuantizeRowsDesaturatesClearTypeFringe(t *testing.T) {
 	// ClearType/subpixel fringing tints text-block averages slightly
 	// (e.g. (250,232,228)); quantising that tint directly produces
 	// visibly coloured speckle. Near-grey cells must desaturate to grey
@@ -105,7 +104,7 @@ func TestDitherRowsDesaturatesClearTypeFringe(t *testing.T) {
 		{250, 232, 228, 255}, // fringe-tinted near-white → grey
 		{180, 60, 40, 255},   // strongly coloured (avatar-ish) → keeps colour
 	}
-	rows := ditherRows(avgs, 2, 1)
+	rows := quantizeRows(avgs, 2, 1)
 	fg0 := string(rows[0].cells[0].fg)
 	fg1 := string(rows[0].cells[1].fg)
 	// grey cell: all cube channels equal
@@ -118,25 +117,24 @@ func TestDitherRowsDesaturatesClearTypeFringe(t *testing.T) {
 	}
 }
 
-func TestDitherRowsGradientStaysSmooth(t *testing.T) {
-	// A horizontal white→black gradient: without dithering every cell in
-	// a row is the same flat average; with Floyd–Steinberg the quantised
-	// levels must progress across the row (error diffusion), and the
-	// first/last cells must reach near the extremes.
+func TestQuantizeRowsGradientProgresses(t *testing.T) {
+	// A horizontal white→black gradient: flat cube quantisation maps the
+	// progressing input to progressing levels, so the first/last cells
+	// reach near the extremes and the middle differs from both.
 	const w = 24
 	avgs := make([][4]float64, w)
 	for x := 0; x < w; x++ {
 		v := 255 - x*(255/(w-1))
 		avgs[x] = [4]float64{float64(v), float64(v), float64(v), 255}
 	}
-	rows := ditherRows(avgs, w, 1)
+	rows := quantizeRows(avgs, w, 1)
 	first := string(rows[0].cells[0].fg)
 	last := string(rows[0].cells[w-1].fg)
-	if first != "#ffffff" && first != "#d7d7d7" && first != "#e4e4e4" {
-		t.Errorf("gradient start = %s, want near-white", first)
+	if first != "#ffffff" {
+		t.Errorf("gradient start = %s, want #ffffff", first)
 	}
-	if last != "#000000" && last != "#080808" && last != "#121212" {
-		t.Errorf("gradient end = %s, want near-black", last)
+	if last != "#000000" {
+		t.Errorf("gradient end = %s, want #000000", last)
 	}
 	// Mid-row must differ from both ends (levels actually progress).
 	mid := string(rows[0].cells[w/2].fg)

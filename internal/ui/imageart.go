@@ -80,7 +80,7 @@ func fitImageLayout(img *files.Image, w, h int, cache *imageArtCache) *imageLayo
 	if y < 0 {
 		y = 0
 	}
-	rows := ditherRows(sampleGrid(img.Img, b, iw, ih, fw, fhHalf), fw, fhHalf)
+	rows := quantizeRows(sampleGrid(img.Img, b, iw, ih, fw, fhHalf), fw, fhHalf)
 	lh := (fhHalf + 1) / 2
 	l := &imageLayout{x: x, y: y, w: fw, h: lh, rows: rows}
 	if cache != nil {
@@ -145,11 +145,9 @@ func stepForBudget(spanW, spanH, budget int) int {
 	return step
 }
 
-// cubeLevels are the xterm 6×6×6 colour-cube channel levels. Dithering
-// quantises to this cube: on 256-colour terminals the palette cube is
-// close to these levels, and on truecolor terminals the 216 cube colours
-// still carry the dithered structure that makes low-resolution previews
-// readable instead of a mosaic of flat averages.
+// cubeLevels are the xterm 6×6×6 colour-cube channel levels. Cell colours
+// are quantised to this cube: on 256-colour terminals the palette cube is
+// close to these levels, so what is rendered matches what was quantised.
 var cubeLevels = [6]int{0, 95, 135, 175, 215, 255}
 
 func quantLevel(v int) int {
@@ -169,19 +167,21 @@ func quantLevel(v int) int {
 	}
 }
 
-// ditherRows turns the average-colour grid into cell paints with
-// Floyd–Steinberg error diffusion. Each cell's quantisation error is
-// spread to its right / below-left / below / below-right neighbours, so
-// gradients and edges survive the heavy downscale instead of collapsing
-// into unrelated flat blocks.
+// quantizeRows turns the average-colour grid into cell paints. Each cell
+// is alpha-blended over the preview background, near-grey cells are pulled
+// to grey, and the result is quantised to the 6×6×6 colour cube.
 //
-// Transparent cells (alpha 0) keep the transparent marker paint and take
-// part in neither diffusion; translucent cells are pre-blended over the
-// preview background and then dithered like opaque ones.
-func ditherRows(avgs [][4]float64, w, h int) []artRow {
+// Quantisation is deliberately flat (no error diffusion). On the content
+// this preview actually shows — screenshots, pixel art, text on a solid
+// background — Floyd–Steinberg diffusion smears quantisation noise across
+// neighbouring cells and turns dark areas into visible static, while flat
+// cube quantisation keeps them clean. Photos with smooth gradients band a
+// little; that is an acceptable trade for a file preview.
+//
+// Transparent cells (alpha 0) keep the transparent marker paint;
+// translucent cells are pre-blended over the preview background.
+func quantizeRows(avgs [][4]float64, w, h int) []artRow {
 	sr, sg, sb := parseRGBHex(string(Colors.Surface))
-	// Error buffer: (h+1) rows × (w+1) columns covers right/below pushes.
-	err := make([][3]float64, (h+1)*(w+1))
 	rows := make([]artRow, 0, h)
 	for y := 0; y < h; y++ {
 		cells := make([]paint, w)
@@ -195,10 +195,6 @@ func ditherRows(avgs [][4]float64, w, h int) []artRow {
 			r := a[0]*af + float64(sr)*(1-af)
 			g := a[1]*af + float64(sg)*(1-af)
 			bl := a[2]*af + float64(sb)*(1-af)
-			ei := err[y*(w+1)+x]
-			r += ei[0]
-			g += ei[1]
-			bl += ei[2]
 			r, g, bl = clamp255(r), clamp255(g), clamp255(bl)
 			// Near-grey cells (small channel spread) are pulled to grey
 			// before quantising: ClearType/subpixel fringing and JPEG
@@ -225,27 +221,10 @@ func ditherRows(avgs [][4]float64, w, h int) []artRow {
 			}
 			qr, qg, qb := quantLevel(int(r+0.5)), quantLevel(int(g+0.5)), quantLevel(int(bl+0.5))
 			cells[x] = st(lipgloss.Color(rgbHex(qr, qg, qb)), Colors.Surface)
-			e := [3]float64{r - float64(qr), g - float64(qg), bl - float64(qb)}
-			// Diffuse: right 7/16, below-left 3/16, below 5/16, below-right 1/16.
-			diffuse(err, w, y, x+1, e, 7)
-			diffuse(err, w, y+1, x-1, e, 3)
-			diffuse(err, w, y+1, x, e, 5)
-			diffuse(err, w, y+1, x+1, e, 1)
 		}
 		rows = append(rows, artRow{cells: cells})
 	}
 	return rows
-}
-
-func diffuse(err [][3]float64, w, y, x int, e [3]float64, num int) {
-	if y >= len(err)/(w+1) || x < 0 || x > w {
-		return
-	}
-	f := float64(num) / 16
-	i := y*(w+1) + x
-	err[i][0] += e[0] * f
-	err[i][1] += e[1] * f
-	err[i][2] += e[2] * f
 }
 
 func clamp255(v float64) float64 {
@@ -297,7 +276,7 @@ func rgbHex(r, g, b int) string {
 }
 
 // transparentPaint reports whether a sampled cell is fully transparent
-// (the marker paint ditherRows emits for alpha-0 cells).
+// (the marker paint quantizeRows emits for alpha-0 cells).
 func transparentPaint(p paint) bool {
 	return p.bg == Colors.Surface && p.fg == Colors.Text
 }
