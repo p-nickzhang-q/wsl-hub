@@ -94,21 +94,21 @@ func TestPaintImageRowWritesBlocks(t *testing.T) {
 		}
 	}
 	img := &files.Image{Img: src, Animated: 1}
-	l := fitImageLayout(img, 8, 4, nil)
+	l := fitImageLayout(img, 8, 2, nil)
 	if l == nil {
 		t.Fatal("nil layout")
 	}
-	cv := newCanvas(8, 4)
-	// The layout centres a 4x4 art (8 half-rows) in the 4-row box: y = 0,
-	// so screen row 0 is half-row 0.
+	cv := newCanvas(8, 2)
+	// 4x4 art in an 8x2 box: centred at x=2, l.y=0 so screen row 0 is
+	// half-row 0.
 	rb := newSubRow(cv, 0, 0, 8)
 	paintImageRow(cv, rb, l, 0)
 	row := cv.cells[0:8]
-	// Art is centred: 4 wide in an 8-wide box starts at x=2.
 	if row[l.x].R != '▀' {
 		t.Fatalf("first art cell rune = %q (layout x=%d y=%d w=%d rows=%d), want ▀", row[l.x].R, l.x, l.y, l.w, len(l.rows))
 	}
-	if row[l.x].S != cv.style(st(lipgloss.Color("#ff0000"), Colors.Surface)) {
+	// Solid red image: upper half red, lower half (next row) also red.
+	if row[l.x].S != cv.style(st(lipgloss.Color("#ff0000"), lipgloss.Color("#ff0000"))) {
 		t.Errorf("cell paint = %+v", cv.styles[row[l.x].S])
 	}
 }
@@ -130,10 +130,31 @@ func TestImagePreviewEndToEnd(t *testing.T) {
 	if !strings.Contains(out, "图片") {
 		t.Error("expected 图片 badge in preview pane")
 	}
-	// Gradient rows differ only slightly, so most cells render as ▀ pairs;
-	// the frame must carry the block glyph either way.
-	if !strings.Contains(out, "▀") {
-		t.Error("expected block art glyph in frame")
+	// Regression: the trailing row fill used to erase every art cell but
+	// the first, leaving a one-column strip. At least one body row must
+	// carry art across (nearly) the whole preview width.
+	f := BuildFrame(h.m)
+	if f.PreviewBody.W < 20 {
+		t.Fatalf("test terminal too small: %+v", f.PreviewBody)
+	}
+	blocks, maxRow := 0, 0
+	for y := f.PreviewBody.Y; y < f.PreviewBody.Y+f.PreviewBody.H; y++ {
+		rowBlocks := 0
+		for x := f.PreviewBody.X; x < f.PreviewBody.X+f.PreviewBody.W; x++ {
+			if r := f.CellAt(x, y); r == '▀' || r == '█' {
+				rowBlocks++
+			}
+		}
+		if rowBlocks > maxRow {
+			maxRow = rowBlocks
+		}
+		blocks += rowBlocks
+	}
+	if maxRow < f.PreviewBody.W-4 {
+		t.Errorf("widest art row has only %d cells, want ~%d (fill erasure regression?)", maxRow, f.PreviewBody.W)
+	}
+	if blocks < f.PreviewBody.W*4 {
+		t.Errorf("too few art cells overall: %d", blocks)
 	}
 	// Selecting a text file again switches back to the text preview.
 	h.selectFile("main.go")
@@ -144,6 +165,36 @@ func TestImagePreviewEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(out, "package main") {
 		t.Error("text preview missing")
+	}
+}
+
+// TestImagePreviewVeryWideImage: a very wide (short) image fits to fewer
+// half-rows than the body has screen rows; the missing rows must render as
+// blank without panicking (rowsAt returns an empty art row there).
+func TestImagePreviewVeryWideImage(t *testing.T) {
+	h := newHarness(t)
+	imgPath := filepath.Join(h.dir, "wide.png")
+	wide := image.NewRGBA(image.Rect(0, 0, 4000, 60))
+	for x := 0; x < 4000; x++ {
+		wide.Set(x, 0, color.RGBA{200, 50, 50, 255})
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, wide); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imgPath, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.goView(ViewFiles)
+	h.special(tea.KeyCtrlR)
+	h.selectFile("wide.png")
+	h.settlePreview()
+	if h.m.preview.Kind != files.PreviewImage {
+		t.Fatalf("preview kind = %v", h.m.preview.Kind)
+	}
+	out := h.view() // must not panic
+	if !strings.Contains(out, "图片") {
+		t.Error("expected 图片 badge")
 	}
 }
 

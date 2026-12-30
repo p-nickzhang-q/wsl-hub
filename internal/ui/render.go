@@ -692,6 +692,9 @@ func mainRows(cv *canvas, m *Model, g geometry, f *Frame, now time.Time) {
 			}
 			if pane.image != nil && imageLayout != nil {
 				paintImageRow(cv, rb, imageLayout, i-bodyStart)
+				// The art was painted straight onto the canvas; move the row
+				// cursor to the end so the trailing fill cannot erase it.
+				rb.x = rb.baseX + rb.w
 				break
 			}
 			idx := f.PreviewAt + (i - bodyStart)

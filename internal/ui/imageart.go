@@ -61,7 +61,9 @@ func fitImageLayout(img *files.Image, w, h int, cache *imageArtCache) *imageLayo
 		scale = 1 // never upscale a tiny icon to full-bleed blocks
 	}
 	fw := int(float64(iw) * scale)
-	fhHalf := int(float64(ih) * scale * files.ImageCharRatio)
+	// A cell covers ImageCharRatio times more vertical than horizontal
+	// source pixels, so the image needs ih*scale half-rows (not ×ratio).
+	fhHalf := int(float64(ih) * scale)
 	if fw < 1 {
 		fw = 1
 	}
@@ -216,25 +218,40 @@ func paintImageRow(cv *canvas, rb *lineBuilder, l *imageLayout, row int) {
 		rb.fill(blank)
 		return
 	}
-	hr := l.y + row
+	// Screen row `row` covers body half-rows 2*row and 2*row+1; the art
+	// starts at half-row offset l.y, so index its rows from there.
+	hr := row*2 - l.y
 	ar, ok := l.rowsAt(hr)
 	br, okNext := l.rowsAt(hr + 1)
 	for col := 0; col < rb.w; col++ {
 		rel := col - l.x
-		if rel < 0 || rel >= l.w {
+		if rel < 0 || rel >= l.w || !ok || rel >= len(ar.cells) {
 			cv.writeText(rb.baseX+col, rb.y, " ", blank)
 			continue
 		}
 		p := ar.cells[rel]
-		if !ok || transparentPaint(p) {
+		upOK := !transparentPaint(p)
+		downOK := false
+		var down paint
+		if okNext && rel < len(br.cells) {
+			down = br.cells[rel]
+			downOK = !transparentPaint(down)
+		}
+		switch {
+		case upOK && downOK:
+			// Both half-rows coloured: ▀ foreground = upper colour,
+			// background = lower colour, so rows blend into a
+			// continuous picture.
+			cv.writeText(rb.baseX+col, rb.y, "▀", st(p.fg, down.fg))
+		case upOK:
+			cv.writeText(rb.baseX+col, rb.y, "▀", st(p.fg, p.bg))
+		case downOK:
+			// Upper half transparent: paint it with the row background
+			// colour so only the lower half shows.
+			cv.writeText(rb.baseX+col, rb.y, "▀", st(surface, down.fg))
+		default:
 			cv.writeText(rb.baseX+col, rb.y, " ", blank)
-			continue
 		}
-		fg, bg := p.fg, p.bg
-		if okNext && !transparentPaint(br.cells[rel]) {
-			bg = br.cells[rel].bg
-		}
-		cv.writeText(rb.baseX+col, rb.y, "▀", st(fg, bg))
 	}
 }
 
