@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -167,23 +166,9 @@ func (m *Model) defaultAction() tea.Cmd {
 			cmd, _ := m.changeDir(e.Path, "")
 			return cmd
 		}
-		if m.opts.Sixel && files.IsImageExt(e.Name) {
-			return m.sixelView(e.Path)
-		}
 		return m.openWithWindows()
 	}
 	return nil
-}
-
-// sixelView hands an image to the standalone full-screen sixel viewer (a
-// re-invocation of this binary with --sixel-view). tea.ExecProcess suspends
-// the TUI for the duration and resumes it afterwards.
-func (m *Model) sixelView(path string) tea.Cmd {
-	exe, err := os.Executable()
-	if err != nil {
-		return m.setToast("无法定位 wh 可执行文件："+firstLine(err.Error()), ToastErr)
-	}
-	return m.opts.ExecProcess(exec.Command(exe, "--sixel-view", path), nil)
 }
 
 // Launching apps -------------------------------------------------------------

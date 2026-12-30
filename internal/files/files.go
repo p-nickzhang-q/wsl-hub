@@ -151,7 +151,6 @@ const (
 	PreviewEmpty PreviewKind = iota
 	PreviewText
 	PreviewBinary
-	PreviewImage
 	PreviewDir
 	PreviewError
 )
@@ -171,9 +170,6 @@ type Preview struct {
 	LineCount int
 	Message   string
 	Dir       DirStats
-	// Image is set when Kind == PreviewImage; it is the decoded image
-	// (bounded by MaxImageBytes / MaxImagePixels).
-	Image *Image
 }
 
 // DirStats is the non-recursive summary used for directory previews.
@@ -295,8 +291,7 @@ func TextPreview(r io.Reader, maxBytes, maxLines int) (lines []string, binary bo
 }
 
 // PreviewPath builds the preview for a path. For directories it returns
-// counted entries and top items; for supported image files it decodes the
-// image (first frame only); for regular files it reads a bounded text
+// counted entries and top items; for regular files it reads a bounded text
 // preview. Symlinks are resolved for the type check only.
 func PreviewPath(path string, name string) Preview {
 	p := Preview{Path: path, Name: name}
@@ -318,16 +313,6 @@ func PreviewPath(path string, name string) Preview {
 			p.Message = p.Dir.Err.Error()
 		}
 		return p
-	}
-	if IsImageExt(name) {
-		img, err := DecodeImage(path, MaxImageBytes)
-		if err == nil {
-			p.Kind = PreviewImage
-			p.Image = img
-			return p
-		}
-		// Unsupported or oversized: fall back to the text path so binary
-		// detection and the size cap still produce a sane message.
 	}
 	f, err := os.Open(path)
 	if err != nil {
